@@ -401,7 +401,9 @@ nothing reaches the screen from anyone.
 
 **The render thread is busy elsewhere.** Two known cases, both fixed at the
 source. `TrackPopupMenu` runs its own message loop until the tray menu closes, so
-a timer drives `Update` from inside it. And `schtasks` was launched and waited
+a timer drives `Update` from inside it. That is also what lets the overlay cover
+the menu, so it is seen magnified like everyone else's; over a frozen view it
+would simply vanish. And `schtasks` was launched and waited
 for on every settings change, each tick of a slider included; now only when that
 setting moves. Any other gap over half a second logs `The render loop stood
 still`, which is the line to look for when someone reports a freeze.

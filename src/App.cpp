@@ -962,9 +962,10 @@ void App::Update(bool idle)
     // (WM_APP_ASSERT_TOPMOST); this catches whatever slips past it, and is
     // rate-limited inside AssertOverlaysTopmost.
     //
-    // Not from inside the tray menu (idle is false there). The menu belongs to
-    // this thread, so the overlay would win against it every time and cover it.
-    if (anyActive && idle)
+    // Our own tray menu included. Covering it is only right because the view
+    // stays live while it is open: a covered menu is still composed, so what the
+    // user gets is the magnified copy, like any other application's menu.
+    if (anyActive)
         AssertOverlaysTopmost(true);
 
     ApplyRenderThreadPriority(anyActive);

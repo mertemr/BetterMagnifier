@@ -64,6 +64,10 @@ public:
 private:
     void ShowContextMenu();
 
+    // The shell sends WM_RBUTTONDOWN and then WM_CONTEXTMENU for one click, and
+    // the second arrives inside the first one's menu.
+    bool m_menuOpen = false;
+
     HWND            m_hwnd = nullptr;
     HINSTANCE       m_hInstance = nullptr;
     NOTIFYICONDATAW m_nid{};
