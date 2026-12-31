@@ -237,7 +237,9 @@ jobs:
           > **Windows will warn you.** These builds are not code-signed, so
           > SmartScreen shows "Windows protected your PC". Choose *More info* then
           > *Run anyway*. Check the download against ``SHA256SUMS.txt`` if you would
-          > rather verify than trust.
+          > rather verify than trust. The project is applying for free code signing
+          > by SignPath.io with a certificate by SignPath Foundation; see the
+          > [code signing policy](https://github.com/mertemr/BetterMagnifier#code-signing-policy).
 
           BetterMagnifier requires administrator rights: without them it cannot
           magnify windows that are themselves elevated, and it fails silently
