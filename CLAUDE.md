@@ -26,6 +26,7 @@ the Windows App SDK through `PackageReference`.
 .\bm.ps1 kill       # kill stray instances
 .\bm.ps1 installer  # Release + the NSIS setup (needs NSIS; it says how)
 .\bm.ps1 check-update  # ask the build what the latest release is
+.\bm.ps1 uiaccess   # the UIAccess variant, for tools\uiaccess-trial.ps1
 ```
 
 `TreatWarningAsError` is on for both configurations. A warning is a build failure.
@@ -112,10 +113,10 @@ which the release notes say plainly.
 
 ## Verifying without hands
 
-Four assertion suites run on every debug start and under `--self-check`:
-`SettingsStore`, `ViewportController`, `PointerInput` and `D3DRenderer`. The
-last one covers the rotated-output transform, which is pure math precisely so
-that it can be asserted without a GPU or a portrait monitor to hand.
+The assertion suites called from `main.cpp` run on every debug start and under
+`--self-check`. `D3DRenderer`'s covers the rotated-output transform, which is
+pure math precisely so that it can be asserted without a GPU or a portrait
+monitor to hand.
 
 Three diagnostic modes cover everything checkable without looking at a screen —
 `--self-check` (pure-logic assertions), `--dump-cursors` and `--dump-osd` (both

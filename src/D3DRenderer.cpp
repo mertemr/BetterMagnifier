@@ -373,6 +373,29 @@ bool D3DRenderer::Initialize()
     return true;
 }
 
+bool D3DRenderer::Reinitialize()
+{
+    // Swap chains and textures before the device that made them. Everything not
+    // listed here is overwritten by Initialize.
+    m_renderTargets.clear();
+
+    if (m_context)
+    {
+        m_context->ClearState();
+        m_context->Flush();
+    }
+
+#ifdef _DEBUG
+    m_debug.Reset();
+#endif
+
+    m_context.Reset();
+    m_device.Reset();
+    m_dxgiFactory.Reset();
+
+    return Initialize();
+}
+
 // =============================================================================
 // CreateDevice — D3D11 Device + Context + DXGI Factory
 // =============================================================================
@@ -662,6 +685,21 @@ bool D3DRenderer::CreateShaders()
     if (FAILED(hr))
     {
         LOG_ERROR("Alpha blend state olusturulamadi: 0x{:08X}", static_cast<unsigned long>(hr));
+        return false;
+    }
+
+    // src * (1 - dst) + dst * (1 - src): per channel, 0 leaves the frame alone
+    // and 1 inverts it. XOR without reading the target back. Alpha is left as
+    // the content pass wrote it.
+    blendDesc.RenderTarget[0].SrcBlend       = D3D11_BLEND_INV_DEST_COLOR;
+    blendDesc.RenderTarget[0].DestBlend      = D3D11_BLEND_INV_SRC_COLOR;
+    blendDesc.RenderTarget[0].SrcBlendAlpha  = D3D11_BLEND_ZERO;
+    blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+
+    hr = m_device->CreateBlendState(&blendDesc, &m_invertBlend);
+    if (FAILED(hr))
+    {
+        LOG_ERROR("Invert blend state creation failed: 0x{:08X}", static_cast<unsigned long>(hr));
         return false;
     }
 
@@ -1113,7 +1151,7 @@ bool D3DRenderer::EnsureSourceTexture(RenderTarget& rt, const D3D11_TEXTURE2D_DE
 // =============================================================================
 bool D3DRenderer::RenderSprite(size_t targetIndex, ID3D11ShaderResourceView* srv,
                                float x, float y, float width, float height,
-                               float opacity)
+                               float opacity, bool invert)
 {
     if (targetIndex >= m_renderTargets.size() || !srv || !m_spriteVS || !m_spritePS)
         return false;
@@ -1149,7 +1187,8 @@ bool D3DRenderer::RenderSprite(size_t targetIndex, ID3D11ShaderResourceView* srv
     m_context->OMSetRenderTargets(1, rt.rtv.GetAddressOf(), nullptr);
 
     const float blendFactor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    m_context->OMSetBlendState(m_alphaBlend.Get(), blendFactor, 0xFFFFFFFFu);
+    m_context->OMSetBlendState(invert ? m_invertBlend.Get() : m_alphaBlend.Get(),
+                               blendFactor, 0xFFFFFFFFu);
 
     m_context->IASetInputLayout(nullptr);
     m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -1194,9 +1233,9 @@ void D3DRenderer::Present(size_t targetIndex, bool vSync)
 
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
     {
+        // App::Update sees IsDeviceLost on its next tick and rebuilds.
         LOG_ERROR("GPU device lost! Reason: 0x{:08X}",
             static_cast<unsigned long>(m_device->GetDeviceRemovedReason()));
-        // TODO: Full device recovery
     }
 }
 

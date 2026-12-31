@@ -277,6 +277,52 @@ void ViewportController::CenterOn(std::size_t index, double x, double y)
         0.0, MaxSrcOriginY(index));
 }
 
+ViewportController::Bounds ViewportController::VisibleBounds(std::size_t index) const
+{
+    const MonitorViewport& v = At(index);
+
+    Bounds b{};
+    b.minX = static_cast<double>(v.originX) + v.srcOriginX;
+    b.minY = static_cast<double>(v.originY) + v.srcOriginY;
+    b.maxX = b.minX + (static_cast<double>(v.width)  - 1.0) / v.zoom;
+    b.maxY = b.minY + (static_cast<double>(v.height) - 1.0) / v.zoom;
+    return b;
+}
+
+void ViewportController::ScreenToSource(std::size_t index, double& x, double& y) const
+{
+    const MonitorViewport& v = At(index);
+    const Bounds b = VisibleBounds(index);
+
+    x = std::clamp(b.minX + (x - static_cast<double>(v.originX)) / v.zoom, b.minX, b.maxX);
+    y = std::clamp(b.minY + (y - static_cast<double>(v.originY)) / v.zoom, b.minY, b.maxY);
+}
+
+int ViewportController::LeavePinnedView(std::size_t index, double& x, double& y) const
+{
+    const MonitorViewport& v = At(index);
+    const Bounds b = VisibleBounds(index);
+
+    if (x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY)
+        return static_cast<int>(index);
+
+    // Where the user sees the pointer, as a desktop position.
+    const double seenX = static_cast<double>(v.originX) + ScreenX(index, x);
+    const double seenY = static_cast<double>(v.originY) + ScreenY(index, y);
+
+    const int next = MonitorIndexAt(seenX, seenY);
+    if (next >= 0 && next != static_cast<int>(index))
+    {
+        x = seenX;
+        y = seenY;
+        return next;
+    }
+
+    x = std::clamp(x, b.minX, b.maxX);
+    y = std::clamp(y, b.minY, b.maxY);
+    return static_cast<int>(index);
+}
+
 void ViewportController::PlaceOnEntry(std::size_t index, Edge entry,
                                       double& pointerX, double& pointerY)
 {
@@ -683,6 +729,48 @@ void ViewportControllerSelfCheck()
         double px = 960.0, py = 1079.0;
         vc.PlaceOnEntry(0, Edge::Bottom, px, py);
         BM_SELFCHECK(vc.MonitorIndexAt(px, py) == 0);
+    }
+
+    // ── A pinned (frozen) view ──
+    //
+    // The layout the bug was reported on: an unmagnified display to the left,
+    // offset vertically, and a frozen 2x view in the middle of the right one.
+    {
+        ViewportController vc;
+        vc.SetMonitorCount(2);
+        vc.SetMonitorRect(0, 0, 0, 2560, 1440);
+        vc.SetMonitorRect(1, -1920, 156, 1920, 1200);
+        vc.SetZoom(0, 2.0, 1280.0, 720.0);           // view: 640..1920 x 360..1080
+
+        // Inside, nothing happens.
+        double x = 700.0, y = 500.0;
+        BM_SELFCHECK(vc.LeavePinnedView(0, x, y) == 0 && x == 700.0 && y == 500.0);
+
+        // Past the VIEW's left edge, 640 px short of the monitor's own: straight
+        // onto the left display, at the height the pointer was seen at.
+        x = 638.0; y = 500.0;
+        const double seenY = vc.ScreenY(0, y);
+        BM_SELFCHECK(vc.LeavePinnedView(0, x, y) == 1);
+        BM_SELFCHECK(vc.MonitorIndexAt(x, y) == 1);
+        BM_SELFCHECK(std::abs(x - (-4.0)) < 1e-9);
+        BM_SELFCHECK(std::abs(y - seenY) < 1e-9);
+
+        // And back again: visible at once, at the same screen height.
+        x = 5.0;
+        vc.ScreenToSource(0, x, y);
+        BM_SELFCHECK(std::abs(vc.ScreenX(0, x) - 5.0) < 1e-9);
+        BM_SELFCHECK(std::abs(vc.ScreenY(0, y) - seenY) < 1e-9);
+
+        // The left display starts 156 px down. Leaving above it is a wall, as it
+        // is for the OS pointer, and the pointer stays in sight.
+        x = 630.0; y = 400.0;                        // seen at height 80
+        BM_SELFCHECK(vc.LeavePinnedView(0, x, y) == 0);
+        BM_SELFCHECK(vc.ScreenX(0, x) == 0.0 && std::abs(vc.ScreenY(0, y) - 80.0) < 1e-9);
+
+        // Nothing to the right at all.
+        x = 1950.0; y = 500.0;
+        BM_SELFCHECK(vc.LeavePinnedView(0, x, y) == 0);
+        BM_SELFCHECK(std::abs(vc.ScreenX(0, x) - 2559.0) < 1e-9);
     }
 
     LOG_INFO("ViewportControllerSelfCheck passed");

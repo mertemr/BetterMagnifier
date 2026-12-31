@@ -140,7 +140,7 @@ void PointerInput::SetEnabled(bool enabled)
     if (m_snapshot)
         m_snapshot->pointerScaled.store(enabled, std::memory_order_relaxed);
 
-    LOG_INFO("Pointer scaling {}", enabled ? "ON" : "OFF");
+    LOG_DEBUG("Pointer scaling {}", enabled ? "ON" : "OFF");
 
     // Reported on the way out, where logging is free, because the hook must not
     // log. These three numbers are the only evidence of how the injected path
@@ -150,15 +150,15 @@ void PointerInput::SetEnabled(bool enabled)
     // is driving the cursor.
     if (!enabled)
     {
-        LOG_INFO("Injected moves this session: echo={} staleEcho={} foreign={}",
-                 m_echoLive.exchange(0, std::memory_order_relaxed),
-                 m_echoStale.exchange(0, std::memory_order_relaxed),
-                 m_foreignInjected.exchange(0, std::memory_order_relaxed));
+        LOG_DEBUG("Injected moves this session: echo={} staleEcho={} foreign={}",
+                  m_echoLive.exchange(0, std::memory_order_relaxed),
+                  m_echoStale.exchange(0, std::memory_order_relaxed),
+                  m_foreignInjected.exchange(0, std::memory_order_relaxed));
 
-        LOG_INFO("Monitor lock this session: clamped={} atSpentEdge={} released={}",
-                 m_clampHits.exchange(0, std::memory_order_relaxed),
-                 m_clampSaturated.exchange(0, std::memory_order_relaxed),
-                 m_breakouts.exchange(0, std::memory_order_relaxed));
+        LOG_DEBUG("Monitor lock this session: clamped={} atSpentEdge={} released={}",
+                  m_clampHits.exchange(0, std::memory_order_relaxed),
+                  m_clampSaturated.exchange(0, std::memory_order_relaxed),
+                  m_breakouts.exchange(0, std::memory_order_relaxed));
     }
 }
 
@@ -177,6 +177,49 @@ void PointerInput::Resync()
         m_snapshot->pointerX.store(m_x, std::memory_order_relaxed);
         m_snapshot->pointerY.store(m_y, std::memory_order_relaxed);
     }
+}
+
+// =============================================================================
+// MoveCursorTo — an injected move, not SetCursorPos
+// =============================================================================
+//
+// The hook swallows the user's real motion, so whatever is sent here is the only
+// motion applications ever see. SetCursorPos is not enough: it relocates the
+// cursor and classic windows get a WM_MOUSEMOVE out of it, but it is not input,
+// and anything built on the pointer stack never hears about it. Windows Terminal
+// saw the button go down and come up with nothing in between, so dragging out a
+// selection while zoomed selected nothing — every time, measured, while the same
+// drag made of injected moves selected every time.
+//
+// MOUSEEVENTF_ABSOLUTE counts in 65536ths of the virtual desktop. Aiming at the
+// middle of the pixel is what makes the conversion back land on it exactly.
+// =============================================================================
+bool PointerInput::MoveCursorTo(POINT target)
+{
+    const long long vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const long long vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const long long vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const long long vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+    if (vw > 0 && vh > 0)
+    {
+        INPUT in{};
+        in.type           = INPUT_MOUSE;
+        in.mi.dx          = static_cast<LONG>(((target.x - vx) * 65536 + 32768) / vw);
+        in.mi.dy          = static_cast<LONG>(((target.y - vy) * 65536 + 32768) / vh);
+        in.mi.dwFlags     = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        in.mi.dwExtraInfo = kOwnMoveTag;
+        SendInput(1, &in, sizeof(in));
+    }
+
+    // Trust the cursor, not the return value. Injection can be refused (UIPI,
+    // another hook), and every later delta is measured from where we believe
+    // the cursor is, so a miss of even one pixel has to be corrected here.
+    POINT now{};
+    if (GetCursorPos(&now) && now.x == target.x && now.y == target.y)
+        return true;
+
+    return SetCursorPos(target.x, target.y) != FALSE;
 }
 
 void PointerInput::RememberTarget(POINT target)
@@ -228,6 +271,40 @@ bool PointerInput::EdgeIsSaturated(std::size_t index, int edge) const
     return false;
 }
 
+bool PointerInput::IsPinned(std::size_t index) const
+{
+    return m_viewport->Zoom(index) > 1.0
+        && m_snapshot->Monitor(index).frozen.load(std::memory_order_relaxed);
+}
+
+// Coming from an unmagnified display the pointer is the OS's, and the OS brings
+// it in at the monitor's physical edge. A live view would pan there; a frozen
+// one cannot, so the pointer was somewhere off the visible part and stayed
+// invisible until it had been pushed all the way into view.
+bool PointerInput::EnterFrozenMonitor(POINT p)
+{
+    if (!m_alignFrozenEntry.load(std::memory_order_relaxed))
+        return false;
+
+    // Clamped the way the OS is about to: the hook sees the position BEFORE
+    // that, and a fast diagonal is briefly on no monitor at all.
+    double x = static_cast<double>(p.x), y = static_cast<double>(p.y);
+    double fromX = m_x, fromY = m_y;
+    m_viewport->ClampPointerToDesktop(x, y);
+    m_viewport->ClampPointerToDesktop(fromX, fromY);
+
+    const int to = m_viewport->MonitorIndexAt(x, y);
+    if (to < 0 || to == m_viewport->MonitorIndexAt(fromX, fromY)
+        || !IsPinned(static_cast<std::size_t>(to)))
+        return false;
+
+    m_viewport->ScreenToSource(static_cast<std::size_t>(to), x, y);
+    m_x = x;
+    m_y = y;
+    CommitPointer();
+    return true;
+}
+
 // Advance the view for a pointer we are not steering. Everything the scaled
 // path does to the pointer itself is deliberately absent.
 void PointerInput::DriveViewport()
@@ -262,10 +339,11 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
         m_snapshot->pointerY.store(m_y, std::memory_order_relaxed);
     };
 
-    // Our own SetCursorPos comes back through the hook as an injected event at
-    // exactly the position we set. Three cases, and they need three different
-    // answers — treating them as two is what made clicks land wrong now and
-    // then.
+    // Our injected moves never get here; the hook chains them on IsOwnMove. What
+    // can still arrive is the echo of MoveCursorTo's SetCursorPos fallback, on
+    // systems that echo it, at exactly the position we set. Three cases, and
+    // they need three different answers — treating them as two is what made
+    // clicks land wrong now and then.
     if (data.flags & LLMHF_INJECTED)
     {
         if (p.x == m_lastSet.x && p.y == m_lastSet.y)
@@ -300,6 +378,9 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
 
     if (!m_enabled.load(std::memory_order_relaxed))
     {
+        if (EnterFrozenMonitor(p))
+            return true;
+
         trackRaw();
 
         // The view still has to follow, and this is not a nicety. Panning used
@@ -329,8 +410,37 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
     // is what keeps the hook free during ordinary use.
     if (zoom <= 1.0)
     {
+        if (EnterFrozenMonitor(p))
+            return true;
+
         trackRaw();
         return false;
+    }
+
+    const std::size_t mi     = static_cast<std::size_t>(monitor);
+    const bool        pinned = IsPinned(mi);
+
+    // What counts as this monitor's edge. A frozen view cannot pan, so the
+    // pointer runs out of screen where the view ends, not where the desktop
+    // does; left to the desktop's edge it was invisible for the whole distance
+    // between the two.
+    ViewportController::Bounds bounds{};
+    if (pinned)
+    {
+        bounds = m_viewport->VisibleBounds(mi);
+
+        // Something else may have put the cursor outside. Bring it back into
+        // sight first, or the test below would read it as leaving.
+        m_x = std::clamp(m_x, bounds.minX, bounds.maxX);
+        m_y = std::clamp(m_y, bounds.minY, bounds.maxY);
+    }
+    else
+    {
+        const MonitorViewport& v = m_viewport->Viewport(mi);
+        bounds.minX = static_cast<double>(v.originX);
+        bounds.maxX = static_cast<double>(v.originX + v.width)  - 1.0;
+        bounds.minY = static_cast<double>(v.originY);
+        bounds.maxY = static_cast<double>(v.originY + v.height) - 1.0;
     }
 
     // Partial compensation, not full; see SetCompensation.
@@ -352,22 +462,16 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
     // an accidental brush past the edge does not.
     if (m_lockToMonitor.load(std::memory_order_relaxed))
     {
-        const std::size_t mi = static_cast<std::size_t>(monitor);
-        const MonitorViewport& v = m_viewport->Viewport(mi);
-
-        const double minX = static_cast<double>(v.originX);
-        const double maxX = static_cast<double>(v.originX + v.width)  - 1.0;
-        const double minY = static_cast<double>(v.originY);
-        const double maxY = static_cast<double>(v.originY + v.height) - 1.0;
-
         int    edge      = -1;
         double overshoot = 0.0;
-        if      (m_x > maxX) { edge = static_cast<int>(Edge::Right);  overshoot = m_x - maxX; }
-        else if (m_x < minX) { edge = static_cast<int>(Edge::Left);   overshoot = minX - m_x; }
-        else if (m_y > maxY) { edge = static_cast<int>(Edge::Bottom); overshoot = m_y - maxY; }
-        else if (m_y < minY) { edge = static_cast<int>(Edge::Top);    overshoot = minY - m_y; }
+        if      (m_x > bounds.maxX) { edge = static_cast<int>(Edge::Right);  overshoot = m_x - bounds.maxX; }
+        else if (m_x < bounds.minX) { edge = static_cast<int>(Edge::Left);   overshoot = bounds.minX - m_x; }
+        else if (m_y > bounds.maxY) { edge = static_cast<int>(Edge::Bottom); overshoot = m_y - bounds.maxY; }
+        else if (m_y < bounds.minY) { edge = static_cast<int>(Edge::Top);    overshoot = bounds.minY - m_y; }
 
-        const bool saturated = EdgeIsSaturated(mi, edge);
+        // A pinned view has nothing left to reveal on any side. Asking the
+        // geometry instead kept the lock shut for good while frozen.
+        const bool saturated = pinned || EdgeIsSaturated(mi, edge);
 
         if (edge >= 0)
         {
@@ -385,14 +489,17 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
         }
         else
         {
-            m_x = std::clamp(m_x, minX, maxX);
-            m_y = std::clamp(m_y, minY, maxY);
+            m_x = std::clamp(m_x, bounds.minX, bounds.maxX);
+            m_y = std::clamp(m_y, bounds.minY, bounds.maxY);
         }
     }
     else
     {
         m_breakout.Reset();
     }
+
+    if (pinned)
+        m_viewport->LeavePinnedView(mi, m_x, m_y);
 
     m_viewport->ClampPointerToDesktop(m_x, m_y);
 
@@ -410,7 +517,12 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
             (m_y >= static_cast<double>(from.originY + from.height)) ? Edge::Top
                                                                      : Edge::Bottom;
 
-        m_viewport->PlaceOnEntry(static_cast<std::size_t>(nowOn), entry, m_x, m_y);
+        // A frozen target cannot pan to a pointer that came in out of view, so
+        // there both axes are matched to the screen, not just the crossed one.
+        if (IsPinned(static_cast<std::size_t>(nowOn)))
+            m_viewport->ScreenToSource(static_cast<std::size_t>(nowOn), m_x, m_y);
+        else
+            m_viewport->PlaceOnEntry(static_cast<std::size_t>(nowOn), entry, m_x, m_y);
     }
     else
     {
@@ -423,36 +535,40 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
         m_viewport->OnPointerMoved(static_cast<std::size_t>(nowOn), m_x, m_y);
     }
 
+    CommitPointer();
+    return true;   // swallow: the OS must not also move the cursor
+}
+
+void PointerInput::CommitPointer()
+{
     const POINT target{ static_cast<LONG>(std::lround(m_x)),
                         static_cast<LONG>(std::lround(m_y)) };
 
     if (target.x == m_lastSet.x && target.y == m_lastSet.y)
-        return true;
+        return;
 
     // Recorded BEFORE the call, not after. The echo can be delivered from
-    // inside SetCursorPos itself, and a m_lastSet written afterwards would
+    // inside the call itself, and a m_lastSet written afterwards would
     // arrive too late for the test above to recognise our own move — which
     // would send it down the foreign-injected path and resync mid-motion.
     m_lastSet = target;
     RememberTarget(target);
 
-    if (!SetCursorPos(target.x, target.y))
+    if (!MoveCursorTo(target))
     {
         // The OS cursor is now somewhere we did not put it, and every later
         // delta is measured from m_lastSet. Recording the target we failed to
         // reach would leave the two drifting apart for good: the sprite would
         // be drawn at V while clicks landed at a fixed offset from it, which is
         // exactly the intermittent misclick this guard exists to end.
-        LOG_WARN("SetCursorPos({}, {}) failed: {} — resyncing to the OS cursor",
+        LOG_WARN("Moving the cursor to ({}, {}) failed: {} — resyncing to it instead",
                  target.x, target.y, GetLastError());
         Resync();
-        return true;
+        return;
     }
 
     m_snapshot->pointerX.store(m_x, std::memory_order_relaxed);
     m_snapshot->pointerY.store(m_y, std::memory_order_relaxed);
-
-    return true;   // swallow: the OS must not also move the cursor
 }
 
 

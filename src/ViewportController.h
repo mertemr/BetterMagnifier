@@ -99,6 +99,25 @@ public:
     // of UI that reacts to pointer position, and that was tried and reverted.
     void CenterOn(std::size_t index, double x, double y);
 
+    // The part of a monitor its view currently shows, as the first and last
+    // desktop position whose screen pixel is still on that monitor.
+    struct Bounds { double minX, minY, maxX, maxY; };
+    Bounds VisibleBounds(std::size_t index) const;
+
+    // A desktop position seen as a place ON THE SCREEN, turned into the source
+    // position the view shows there. What a pointer arriving on a monitor whose
+    // view cannot move needs, on both axes.
+    void ScreenToSource(std::size_t index, double& x, double& y) const;
+
+    // For a pointer that has moved on a monitor whose view is pinned.
+    //
+    // Inside the view: untouched. Past its edge: the pointer is handed to
+    // whichever monitor lies there, at the height and width it was seen at, and
+    // that monitor's index comes back. With nothing on the other side it stays
+    // at the edge. A pinned view has nothing to pan to, so its edge is the edge
+    // of the screen as far as the user can tell.
+    int LeavePinnedView(std::size_t index, double& x, double& y) const;
+
     // Positions the pointer for a monitor it just entered, preserving that
     // monitor's srcOrigin so the view stays where the user left it.
     void PlaceOnEntry(std::size_t index, Edge entry, double& pointerX, double& pointerY);

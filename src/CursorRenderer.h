@@ -28,6 +28,12 @@ namespace BetterMagnifier {
 struct CursorBitmap
 {
     std::vector<uint32_t> pixels;   // BGRA, premultiplied, row-major, top-down
+
+    // What to XOR the screen with, same layout, alpha unused. Empty when the
+    // cursor has no inverting pixels, which is most of them. The I-beam is the
+    // reverse: every visible pixel of it is here and `pixels` is blank.
+    std::vector<uint32_t> invert;
+
     int width    = 0;
     int height   = 0;
     int hotspotX = 0;
@@ -52,7 +58,8 @@ class CursorCache
 public:
     struct Shape
     {
-        ID3D11ShaderResourceView* srv = nullptr;   // owned by the cache
+        ID3D11ShaderResourceView* srv = nullptr;         // owned by the cache
+        ID3D11ShaderResourceView* invertSrv = nullptr;   // same; null when unused
         int width    = 0;
         int height   = 0;
         int hotspotX = 0;
@@ -74,10 +81,13 @@ public:
 
 private:
     bool Acquire(HCURSOR cursor, Shape& out);
+    bool Upload(const std::vector<uint32_t>& pixels, int width, int height,
+                Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& out);
 
     struct Entry
     {
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> invertSrv;
         int width = 0, height = 0, hotspotX = 0, hotspotY = 0;
     };
 
@@ -88,6 +98,11 @@ private:
     // dropping the lot is cheaper and simpler than an LRU.
     static constexpr size_t kMaxEntries = 32;
 };
+
+#ifdef _DEBUG
+// Assert-based self-check, run from main. Covers the AND/XOR decoding.
+void CursorRendererSelfCheck();
+#endif
 
 } // namespace BetterMagnifier
 

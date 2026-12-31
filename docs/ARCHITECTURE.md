@@ -122,12 +122,32 @@ source rect sits, `PointerInput` keeps the real OS cursor at `round(V)`, and
 the sprite is drawn at `(V - srcOrigin) * zoom`. Clicks go to the real cursor,
 which is under the sprite, so they land on what the sprite points at.
 
+Some cursors do not have a colour. A monochrome cursor pixel with both its AND
+and XOR bits set means "invert the screen", and the default I-beam is made of
+nothing else. `DecodeCursor` returns those pixels as a separate `invert` layer
+and `RenderSprite` draws it with a blend state that computes
+`src * (1 - dst) + dst * (1 - src)`, which is XOR per channel without reading the
+target back. They used to be painted white on the theory that this read well
+everywhere, and the text cursor was invisible in every white input box. As in
+Windows itself, inversion is weakest on mid grey.
+
 Hiding the real pointer is the delicate part. `MagShowSystemCursor` is the
 safe route and is probed at startup; the `SetSystemCursor` fallback, whose
 effect outlives the process, is a dead path behind `allowUnsafeCursorHide` and
 should stay one. When the safe hide is unavailable the whole feature turns
 itself off and the pointer behaves natively, and the view still pans in that
 state — panning does not depend on the sprite being drawn.
+
+The real cursor is moved with an **injected absolute move**, not `SetCursorPos`.
+The hook swallows the user's own motion, so what we send is the only motion any
+application sees, and `SetCursorPos` is not input: classic windows get a
+`WM_MOUSEMOVE` out of it, but Windows Terminal and anything else on the pointer
+stack saw a button go down and come up with nothing in between. Dragging out a
+selection while zoomed selected nothing, 0 of 9, against 9 of 9 for real motion
+and 4 of 4 for injected motion. Following `SetCursorPos` with a zero-length
+injected move does not help; that was tried too. Our moves carry a tag in
+`dwExtraInfo` and the hook chains them untouched, and `SetCursorPos` remains only
+as the fallback when injection is refused.
 
 Pointer motion is scaled by `1/zoom` (with a tunable compensation exponent)
 rather than left at native speed, because at any real zoom level the OS
@@ -137,6 +157,15 @@ default, with a deliberate way out: keep pushing into an already-saturated
 edge and a hand-travel threshold (`EdgeBreakout`, not a timer — a held press
 generates no further events to time) opens the clamp and lets the pointer
 cross onto the next display.
+
+**While a view is frozen its own edge is the edge of the screen.** Nothing can
+pan, so a pointer allowed on to the monitor's physical edge travels out of sight
+the whole way there, and one coming in from a neighbour arrives out of sight.
+`LeavePinnedView` hands a pointer leaving the view straight to the neighbouring
+monitor, and `ScreenToSource` places an arriving one at the spot the view shows
+where it came in. Both work in what the user *sees*, so the height on screen is
+the same on either side of the crossing. The monitor lock still applies, with
+every edge of a frozen view counting as spent.
 
 A machine-dependent detail worth knowing if you go looking for it:
 `SetCursorPos` does not generate a `WH_MOUSE_LL` event on every system. Where
@@ -180,6 +209,22 @@ render correctly across a dozen consecutive frames while covered. So the
 capture pipeline is not the obstacle here; the remaining problem is strictly
 z-order, and the fix for it is UIAccess, which requires a signed binary
 installed in a trusted location.
+
+**UIAccess was tried and it works.** Windows sorts top-level windows into bands
+before it looks at topmost, and shell flyouts sit in higher ones than any
+ordinary window can reach: quick settings in band 4, Start and the taskbar with
+it in band 6, the overlay in band 1. That is why a flyout showed up twice, and
+why `SetWindowPos` never helped. A process with UIAccess gets its topmost windows
+in band 2, which despite the number is above both. Measured with quick settings
+and Start open: the overlay was the topmost window over each.
+
+Windows grants it only to a binary that asks for it in the manifest, carries a
+signature chaining to a root the machine trusts, and runs from Program Files. A
+build that asks without the other two does not start, so it is off by default
+(`BmUiAccess` in the vcxproj). `.\bm.ps1 uiaccess` builds that variant and
+`tools/uiaccess-trial.ps1` installs and removes it on one machine with a
+throwaway certificate. Releases can turn it on once they are signed with a real
+one. The log says `UIAccess: yes` when it was granted.
 
 **A middle path exists and is unexplored:** host a `WC_MAGNIFIER` control per
 monitor in its own window (`MagSetWindowSource` + `MagSetWindowFilterList`).
@@ -342,14 +387,52 @@ one copy and one draw are not queued behind a game's frames, and while any
 monitor is magnified the process opts out of EcoQoS, which Windows 11 applies
 to background processes and which on a hybrid CPU means efficiency cores.
 
+## When something stops
+
+The overlay is fullscreen, topmost and opaque, and the real pointer is hidden
+under it, so anything that stops the drawing leaves the user behind a still
+picture with no pointer. Each way that can happen has its own answer.
+
+**The capture is lost but the renderer is fine.** By far the common one: a
+desktop switch, a mode change, a game taking the output. Recovery took 0.5 to
+2.5 seconds in a week of real logs, and `RenderMonitor` used to return early for
+all of it. It now keeps drawing from the last-frame store, so the pointer and the
+panning stay live over a picture that is briefly out of date. After
+`DXGICapture::kStaleAfter` (3 s) that picture is worse than none: the overlay
+comes down, the pointer goes native, and both return with the first new frame.
+
+**The GPU device is removed.** `Update` asks `IsDeviceLost` every tick, which is
+a call into the runtime and not the driver. `RecoverDevice` uncovers the desktop,
+recreates the renderer and the sprite caches, and reuses `OnDisplayChange` for
+the per-monitor half. It retries once a second until it works.
+
+**The render thread itself is stuck.** `HangWatchdog` is a thread that sleeps and
+wakes four times a second to look at a timestamp the render loop stores each
+tick. Two seconds without one while an overlay is up and it takes the view down
+from outside. `ShowWindow` is no use for that, since it waits for the owning
+thread; `SetLayeredWindowAttributes` does not, and an opacity of zero gets the
+window off screen within a frame. If the thread comes back, `Update` undoes it.
+None of this helps when DWM or the GPU as a whole has stopped, because then
+nothing reaches the screen from anyone.
+
+**The render thread is busy elsewhere.** Two known cases, both fixed at the
+source. `TrackPopupMenu` runs its own message loop until the tray menu closes, so
+a timer drives `Update` from inside it. That is also what lets the overlay cover
+the menu, so it is seen magnified like everyone else's; over a frozen view it
+would simply vanish. And `schtasks` was launched and waited
+for on every settings change, each tick of a slider included; now only when that
+setting moves. Any other gap over half a second logs `The render loop stood
+still`, which is the line to look for when someone reports a freeze.
+
 ## Lock and unlock recovery
 
 Locking the workstation switches to the secure desktop, where Desktop
 Duplication is unavailable and low-level hooks are detached.
 
 **Capture recovers automatically.** A recoverable `DXGI_ERROR_ACCESS_LOST`
-drops only the duplication session rather than the whole device, and retries
-are throttled to twice a second so a locked machine does not spam the log.
+drops only the duplication session rather than the whole device. Retries run
+every 100 ms while the loss is fresh and twice a second after that, so a locked
+machine is not kept busy.
 
 **Hooks do not come back on their own** — Windows detaches low-level hooks on
 the secure desktop and never restores them, so `Win+Plus` and

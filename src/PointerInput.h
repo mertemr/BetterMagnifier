@@ -18,7 +18,7 @@
 // Only WM_MOUSEMOVE is consumed. Buttons and the wheel pass through untouched.
 //
 // Thread ownership: the input thread, called from inside the low-level hook.
-// Everything here is arithmetic plus one SetCursorPos.
+// Everything here is arithmetic plus one injected mouse move.
 
 #ifndef BETTER_MAGNIFIER_POINTER_INPUT_H
 #define BETTER_MAGNIFIER_POINTER_INPUT_H
@@ -119,12 +119,29 @@ public:
     // Not absolute — see EdgeBreakout for the way out.
     void SetLockToMonitor(bool lock);
 
+    // Whether a pointer walking onto a frozen, magnified monitor may be moved to
+    // the spot the view shows where it came in. Only true while a sprite will be
+    // drawn there: without one the user sees the real pointer, which must then
+    // not be moved from under them.
+    void SetAlignFrozenEntry(bool align)
+    {
+        m_alignFrozenEntry.store(align, std::memory_order_relaxed);
+    }
+
     // True when the event was consumed: the caller must return 1 from the hook
     // and must NOT chain.
     bool OnMouseMove(const MSLLHOOKSTRUCT& data);
 
     // Snap V to the OS cursor. Call on enable, display change and unlock.
     void Resync();
+
+    // One of our own injected moves coming back through the hook. The caller
+    // must chain it untouched: it is the motion the application underneath is
+    // waiting for, and it is already where we want it.
+    static bool IsOwnMove(const MSLLHOOKSTRUCT& data)
+    {
+        return (data.flags & LLMHF_INJECTED) && data.dwExtraInfo == kOwnMoveTag;
+    }
 
 private:
     // True when srcOrigin has run out on that edge, so edge-push cannot reveal
@@ -135,6 +152,23 @@ private:
     // way to hide the real cursor. Without this the view only ever moved on the
     // scaled path, so switching the sprite off froze it in place.
     void DriveViewport();
+
+    // "BMAG". Marks the moves we inject, so they are recognised by origin
+    // rather than by position: the point a hook is handed for an absolute move
+    // is not guaranteed to round the way the final cursor position does.
+    static constexpr ULONG_PTR kOwnMoveTag = 0x424D4147;
+
+    // Put the OS cursor on a desktop pixel in a way every application notices.
+    static bool MoveCursorTo(POINT target);
+
+    // Send the OS cursor to round(V) and publish V.
+    void CommitPointer();
+
+    // A native move that lands on a frozen, magnified monitor: put the pointer
+    // where the pinned view shows it. True when it did, and the event is spent.
+    bool EnterFrozenMonitor(POINT p);
+
+    bool IsPinned(std::size_t index) const;
 
     static constexpr std::size_t kRecentTargets = 32;
 
@@ -148,6 +182,7 @@ private:
     std::atomic<float> m_speed{1.0f};
     std::atomic<float> m_compensation{0.2f};
     std::atomic<bool>  m_lockToMonitor{true};
+    std::atomic<bool>  m_alignFrozenEntry{false};
 
     // Touched only from the hook, which runs on one thread. Not atomic.
     double       m_x = 0.0;

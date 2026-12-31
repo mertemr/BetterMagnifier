@@ -181,6 +181,11 @@ void TrayIcon::HandleMessage(WPARAM /*wParam*/, LPARAM lParam)
 
 void TrayIcon::ShowContextMenu()
 {
+    // A nested call cannot show anything, but it used to get as far as killing
+    // the open menu's timer, which froze the magnified view until it closed.
+    if (m_menuOpen)
+        return;
+
     HMENU hMenu = CreatePopupMenu();
     if (!hMenu) return;
 
@@ -204,10 +209,16 @@ void TrayIcon::ShowContextMenu()
     // not dismiss when you click away from it.
     SetForegroundWindow(m_hwnd);
 
+    m_menuOpen = true;
+    SetTimer(m_hwnd, kMenuTickTimer, USER_TIMER_MINIMUM, nullptr);
+
     UINT cmd = TrackPopupMenu(
         hMenu,
         TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
         pt.x, pt.y, 0, m_hwnd, nullptr);
+
+    KillTimer(m_hwnd, kMenuTickTimer);
+    m_menuOpen = false;
 
     DestroyMenu(hMenu);
 

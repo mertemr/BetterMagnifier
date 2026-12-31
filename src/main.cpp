@@ -11,6 +11,7 @@
 #include "SystemCursor.h"
 #include "D3DRenderer.h"
 #include "FramePacer.h"
+#include "HangWatchdog.h"
 #include "CursorRenderer.h"
 #include "OsdRenderer.h"
 #include "UpdateChecker.h"
@@ -49,6 +50,21 @@ static std::wstring GetAppVersionString()
     return std::format(L"{}.{}.{}.{}",
         HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS),
         HIWORD(info->dwFileVersionLS), LOWORD(info->dwFileVersionLS));
+}
+
+// Whether Windows granted UIAccess, which decides if the overlay can get above
+// shell flyouts. Asked of the token rather than assumed from the manifest: the
+// manifest only requests it.
+static bool HasUiAccess()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return false;
+
+    DWORD value = 0, size = 0;
+    const BOOL ok = GetTokenInformation(token, TokenUIAccess, &value, sizeof(value), &size);
+    CloseHandle(token);
+    return ok && value != 0;
 }
 
 int WINAPI wWinMain(
@@ -155,6 +171,7 @@ int WINAPI wWinMain(
     constexpr bool kIsDebugBuild = false;
 #endif
     LOG_INFO("Debug build: {}", kIsDebugBuild ? "yes" : "no");
+    LOG_INFO("UIAccess: {}", HasUiAccess() ? "yes" : "no");
 
     // ── Pointer-hiding capability ──
     //
@@ -181,7 +198,9 @@ int WINAPI wWinMain(
     BetterMagnifier::ViewportControllerSelfCheck();
     BetterMagnifier::PointerInputSelfCheck();
     BetterMagnifier::D3DRendererSelfCheck();
+    BetterMagnifier::CursorRendererSelfCheck();
     BetterMagnifier::FramePacerSelfCheck();
+    BetterMagnifier::HangWatchdogSelfCheck();
     BetterMagnifier::UpdateCheckerSelfCheck();
 
     // --self-check runs the pure-logic assertions and exits, so the suite is
@@ -225,6 +244,12 @@ int WINAPI wWinMain(
                 ++failures;
                 continue;
             }
+
+            // Inverting pixels have no colour of their own; painted white they
+            // can at least be looked at. Otherwise the I-beam dumps blank.
+            for (size_t i = 0; i < bmp.invert.size(); ++i)
+                if (bmp.invert[i] != 0u)
+                    bmp.pixels[i] = 0xFFFFFFFFu;
 
             wchar_t path[MAX_PATH]{};
             swprintf_s(path, L"%ls\\bm-cursor-%ls.bmp", dir, s.name);

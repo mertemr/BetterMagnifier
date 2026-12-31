@@ -119,6 +119,18 @@ public:
 
     bool Initialize();
 
+    // The GPU went away underneath us: a driver reset, an update, an adapter
+    // switch. Nothing made with the old device works again, and nothing says so
+    // unless asked; every draw simply stops reaching the screen.
+    bool IsDeviceLost() const
+    {
+        return !m_device || FAILED(m_device->GetDeviceRemovedReason());
+    }
+
+    // Drop everything and start over on a new device. The caller recreates the
+    // swap chains, and whatever else it had made with GetDevice().
+    bool Reinitialize();
+
     bool CreateSwapChainForWindow(HWND hwnd, UINT width, UINT height, size_t index);
 
     // Stretches srcRect to fill the whole target.
@@ -165,9 +177,13 @@ public:
     // Draws a premultiplied-BGRA sprite over whatever RenderFrame just drew.
     // Coordinates are target pixels; the top-left corner, hotspot already
     // subtracted by the caller. Call between RenderFrame and Present.
+    //
+    // invert XORs the sprite's colour onto the frame instead of painting it,
+    // which is what a cursor's inverting pixels ask for: dark over light, light
+    // over dark.
     bool RenderSprite(size_t targetIndex, ID3D11ShaderResourceView* srv,
                       float x, float y, float width, float height,
-                      float opacity = 1.0f);
+                      float opacity = 1.0f, bool invert = false);
 
     void Present(size_t targetIndex, bool vSync = true);
 
@@ -212,6 +228,7 @@ private:
     // Point, not linear: a magnified pointer reads better with crisp edges.
     Microsoft::WRL::ComPtr<ID3D11SamplerState>    m_samplerPoint;
     Microsoft::WRL::ComPtr<ID3D11BlendState>      m_alphaBlend;
+    Microsoft::WRL::ComPtr<ID3D11BlendState>      m_invertBlend;
     Microsoft::WRL::ComPtr<ID3D11VertexShader>    m_spriteVS;
     Microsoft::WRL::ComPtr<ID3D11PixelShader>     m_spritePS;
     Microsoft::WRL::ComPtr<ID3D11Buffer>          m_spriteBuffer;

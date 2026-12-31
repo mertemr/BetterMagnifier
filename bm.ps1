@@ -8,6 +8,7 @@
 #   .\bm.ps1 check        # build Debug + run the diagnostic modes
 #   .\bm.ps1 check-update # ask the build what the latest release is
 #   .\bm.ps1 installer    # build Release + produce the NSIS setup
+#   .\bm.ps1 uiaccess     # build the UIAccess variant for tools\uiaccess-trial.ps1
 #   .\bm.ps1 log          # show the newest log file
 #   .\bm.ps1 errors       # WARN/ERROR lines from the newest log
 #   .\bm.ps1 kill         # kill running instances
@@ -23,7 +24,7 @@
 # =============================================================================
 
 param(
-    [ValidateSet('build', 'run', 'release', 'check', 'check-update', 'installer', 'log', 'errors', 'kill', 'clean')]
+    [ValidateSet('build', 'run', 'release', 'check', 'check-update', 'installer', 'uiaccess', 'log', 'errors', 'kill', 'clean')]
     [string]$Action = 'build'
 )
 
@@ -163,6 +164,21 @@ switch ($Action) {
 
         Write-Host "==> OK: installer\out\BetterMagnifier-$version-x64-setup.exe" -ForegroundColor Green
         Write-Host "    No Windows App Runtime bundled - CI passes /DRUNTIME_EXE for that." -ForegroundColor DarkGray
+    }
+
+    'uiaccess' {
+        # Directories of its own: this exe does not start until it is signed and
+        # installed, so it must never be mistaken for the Release build.
+        Write-Host "==> Building Release x64 with uiAccess..." -ForegroundColor Cyan
+        & $MSBuild .\BetterMagnifier.sln /restore /p:Configuration=Release /p:Platform=x64 `
+            /p:BmUiAccess=true "/p:OutDir=$PSScriptRoot\bin\UiAccess-x64\" `
+            "/p:IntDir=$PSScriptRoot\obj\UiAccess-x64\" /v:minimal /nologo
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "==> BUILD FAILED (exit $LASTEXITCODE)" -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
+        Write-Host "==> OK: bin\UiAccess-x64\BetterMagnifier.exe" -ForegroundColor Green
+        Write-Host "    Next, from an elevated PowerShell: .\tools\uiaccess-trial.ps1 install" -ForegroundColor DarkGray
     }
 
     'log' {
