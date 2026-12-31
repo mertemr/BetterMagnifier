@@ -158,6 +158,15 @@ edge and a hand-travel threshold (`EdgeBreakout`, not a timer — a held press
 generates no further events to time) opens the clamp and lets the pointer
 cross onto the next display.
 
+**While a view is frozen its own edge is the edge of the screen.** Nothing can
+pan, so a pointer allowed on to the monitor's physical edge travels out of sight
+the whole way there, and one coming in from a neighbour arrives out of sight.
+`LeavePinnedView` hands a pointer leaving the view straight to the neighbouring
+monitor, and `ScreenToSource` places an arriving one at the spot the view shows
+where it came in. Both work in what the user *sees*, so the height on screen is
+the same on either side of the crossing. The monitor lock still applies, with
+every edge of a frozen view counting as spent.
+
 A machine-dependent detail worth knowing if you go looking for it:
 `SetCursorPos` does not generate a `WH_MOUSE_LL` event on every system. Where
 it doesn't, an injected-move counter in `PointerInput` reads `echo=0`, and any

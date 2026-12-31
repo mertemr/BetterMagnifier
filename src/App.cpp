@@ -576,10 +576,13 @@ void App::PublishViewportRequests(bool bumpLayout)
 // =============================================================================
 void App::UpdatePointerCompositing(bool anyMonitorZoomed, bool pointerOnMagnified)
 {
-    const bool want = pointerOnMagnified
-                   && m_settings.General().pointerScaling
-                   && SystemCursor::MagPathAvailable()
-                   && !m_pointerCompositingBroken;
+    const bool possible = m_settings.General().pointerScaling
+                       && SystemCursor::MagPathAvailable()
+                       && !m_pointerCompositingBroken;
+
+    const bool want = pointerOnMagnified && possible;
+
+    m_inputThread.Pointer().SetAlignFrozenEntry(possible);
 
     // Checked on the transition into magnifying rather than per frame: that is
     // the moment it matters and it costs one FindWindow.
