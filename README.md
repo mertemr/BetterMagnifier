@@ -112,6 +112,36 @@ the same place, so it protects against a corrupted or truncated download rather
 than against a compromised release. Authenticode signing is wired up and waiting
 for a certificate.
 
+## Code signing policy
+
+**Releases are not signed yet.** The project is applying to the SignPath
+Foundation. Once it is accepted, this applies to every signed release:
+
+> Free code signing provided by [SignPath.io](https://about.signpath.io),
+> certificate by [SignPath Foundation](https://signpath.org)
+
+- **What gets signed:** only `BetterMagnifier.exe` and the setup, both built from
+  this repository by [GitHub Actions](../../actions) on GitHub-hosted runners.
+  The Microsoft components inside the setup keep Microsoft's own signatures.
+- **Committer, reviewer and approver:** [mertemr](https://github.com/mertemr).
+  Changes from anyone else are reviewed before they are merged, and every signing
+  request is approved by hand.
+
+### Privacy
+
+BetterMagnifier has no telemetry and collects no user data. The screen is
+captured only to draw the magnified view; it is never stored and never leaves
+your computer.
+
+This program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it,
+with one exception: the [update check](#updates). At most once a day it asks the
+GitHub API for the latest release, which tells GitHub your IP address and the
+BetterMagnifier version you run. It is on by default and can be switched off in
+**Settings → Updates**. GitHub's
+[privacy statement](https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement)
+covers that request.
+
 ## Building from source
 
 Requires Visual Studio 2022 (or newer) with the **Desktop development with
