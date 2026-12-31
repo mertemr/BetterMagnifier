@@ -179,6 +179,49 @@ void PointerInput::Resync()
     }
 }
 
+// =============================================================================
+// MoveCursorTo — an injected move, not SetCursorPos
+// =============================================================================
+//
+// The hook swallows the user's real motion, so whatever is sent here is the only
+// motion applications ever see. SetCursorPos is not enough: it relocates the
+// cursor and classic windows get a WM_MOUSEMOVE out of it, but it is not input,
+// and anything built on the pointer stack never hears about it. Windows Terminal
+// saw the button go down and come up with nothing in between, so dragging out a
+// selection while zoomed selected nothing — every time, measured, while the same
+// drag made of injected moves selected every time.
+//
+// MOUSEEVENTF_ABSOLUTE counts in 65536ths of the virtual desktop. Aiming at the
+// middle of the pixel is what makes the conversion back land on it exactly.
+// =============================================================================
+bool PointerInput::MoveCursorTo(POINT target)
+{
+    const long long vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const long long vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const long long vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const long long vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+    if (vw > 0 && vh > 0)
+    {
+        INPUT in{};
+        in.type           = INPUT_MOUSE;
+        in.mi.dx          = static_cast<LONG>(((target.x - vx) * 65536 + 32768) / vw);
+        in.mi.dy          = static_cast<LONG>(((target.y - vy) * 65536 + 32768) / vh);
+        in.mi.dwFlags     = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        in.mi.dwExtraInfo = kOwnMoveTag;
+        SendInput(1, &in, sizeof(in));
+    }
+
+    // Trust the cursor, not the return value. Injection can be refused (UIPI,
+    // another hook), and every later delta is measured from where we believe
+    // the cursor is, so a miss of even one pixel has to be corrected here.
+    POINT now{};
+    if (GetCursorPos(&now) && now.x == target.x && now.y == target.y)
+        return true;
+
+    return SetCursorPos(target.x, target.y) != FALSE;
+}
+
 void PointerInput::RememberTarget(POINT target)
 {
     m_recent[m_recentNext] = target;
@@ -262,10 +305,11 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
         m_snapshot->pointerY.store(m_y, std::memory_order_relaxed);
     };
 
-    // Our own SetCursorPos comes back through the hook as an injected event at
-    // exactly the position we set. Three cases, and they need three different
-    // answers — treating them as two is what made clicks land wrong now and
-    // then.
+    // Our injected moves never get here; the hook chains them on IsOwnMove. What
+    // can still arrive is the echo of MoveCursorTo's SetCursorPos fallback, on
+    // systems that echo it, at exactly the position we set. Three cases, and
+    // they need three different answers — treating them as two is what made
+    // clicks land wrong now and then.
     if (data.flags & LLMHF_INJECTED)
     {
         if (p.x == m_lastSet.x && p.y == m_lastSet.y)
@@ -423,36 +467,40 @@ bool PointerInput::OnMouseMove(const MSLLHOOKSTRUCT& data)
         m_viewport->OnPointerMoved(static_cast<std::size_t>(nowOn), m_x, m_y);
     }
 
+    CommitPointer();
+    return true;   // swallow: the OS must not also move the cursor
+}
+
+void PointerInput::CommitPointer()
+{
     const POINT target{ static_cast<LONG>(std::lround(m_x)),
                         static_cast<LONG>(std::lround(m_y)) };
 
     if (target.x == m_lastSet.x && target.y == m_lastSet.y)
-        return true;
+        return;
 
     // Recorded BEFORE the call, not after. The echo can be delivered from
-    // inside SetCursorPos itself, and a m_lastSet written afterwards would
+    // inside the call itself, and a m_lastSet written afterwards would
     // arrive too late for the test above to recognise our own move — which
     // would send it down the foreign-injected path and resync mid-motion.
     m_lastSet = target;
     RememberTarget(target);
 
-    if (!SetCursorPos(target.x, target.y))
+    if (!MoveCursorTo(target))
     {
         // The OS cursor is now somewhere we did not put it, and every later
         // delta is measured from m_lastSet. Recording the target we failed to
         // reach would leave the two drifting apart for good: the sprite would
         // be drawn at V while clicks landed at a fixed offset from it, which is
         // exactly the intermittent misclick this guard exists to end.
-        LOG_WARN("SetCursorPos({}, {}) failed: {} — resyncing to the OS cursor",
+        LOG_WARN("Moving the cursor to ({}, {}) failed: {} — resyncing to it instead",
                  target.x, target.y, GetLastError());
         Resync();
-        return true;
+        return;
     }
 
     m_snapshot->pointerX.store(m_x, std::memory_order_relaxed);
     m_snapshot->pointerY.store(m_y, std::memory_order_relaxed);
-
-    return true;   // swallow: the OS must not also move the cursor
 }
 
 

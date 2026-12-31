@@ -544,9 +544,15 @@ LRESULT CALLBACK InputThread::LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM
         // installed.
         self->m_mouseEvents.fetch_add(1, std::memory_order_relaxed);
 
-        // Injected filtering lives in PointerInput now, and it has to: our own
-        // SetCursorPos comes back marked injected, so "ignore all injected" is
-        // no longer a rule this layer can apply. Only the blanket automation
+        // Our own move, re-entering from inside SendInput while OnMouseMove is
+        // still on the stack. Chained before anything else can touch the
+        // viewport it is in the middle of updating.
+        if (PointerInput::IsOwnMove(*mm))
+            return CallNextHookEx(nullptr, nCode, wParam, lParam);
+
+        // Injected filtering lives in PointerInput now, and it has to: a
+        // SetCursorPos can come back marked injected, so "ignore all injected"
+        // is no longer a rule this layer can apply. Only the blanket automation
         // guard stays here, and only when it is not our own echo.
         const bool foreignInjected =
             (mm->flags & LLMHF_INJECTED) && IgnoreInjectedInput() &&

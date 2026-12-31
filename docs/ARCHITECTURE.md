@@ -129,6 +129,17 @@ should stay one. When the safe hide is unavailable the whole feature turns
 itself off and the pointer behaves natively, and the view still pans in that
 state — panning does not depend on the sprite being drawn.
 
+The real cursor is moved with an **injected absolute move**, not `SetCursorPos`.
+The hook swallows the user's own motion, so what we send is the only motion any
+application sees, and `SetCursorPos` is not input: classic windows get a
+`WM_MOUSEMOVE` out of it, but Windows Terminal and anything else on the pointer
+stack saw a button go down and come up with nothing in between. Dragging out a
+selection while zoomed selected nothing, 0 of 9, against 9 of 9 for real motion
+and 4 of 4 for injected motion. Following `SetCursorPos` with a zero-length
+injected move does not help; that was tried too. Our moves carry a tag in
+`dwExtraInfo` and the hook chains them untouched, and `SetCursorPos` remains only
+as the fallback when injection is refused.
+
 Pointer motion is scaled by `1/zoom` (with a tunable compensation exponent)
 rather than left at native speed, because at any real zoom level the OS
 cursor would spend nearly all its time outside the magnified source window.
