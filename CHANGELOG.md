@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.3](https://github.com/mertemr/BetterMagnifier/compare/v0.4.2...v0.4.3) (2026-12-31)
+
+
+### Bug fixes
+
+* **startup:** lift the limits on the logon task ([c0a1b85](https://github.com/mertemr/BetterMagnifier/commit/c0a1b859070d9d3b2b6de1581cdd26fe7a5fa94f))
+* **startup:** lift the limits on the logon task ([64b4531](https://github.com/mertemr/BetterMagnifier/commit/64b4531a15d9fe7774946a58632ed7b8623f4ba2))
+
+
+### Documentation
+
+* add a code signing policy and privacy note ([7071d9f](https://github.com/mertemr/BetterMagnifier/commit/7071d9f2ad86454f48239950771b10c25178eaa5))
+* add a code signing policy and privacy note ([1724817](https://github.com/mertemr/BetterMagnifier/commit/1724817c5d74a79bf1fe85ecd38ff912d590e7b1))
+
 ## [0.4.2](https://github.com/mertemr/BetterMagnifier/compare/v0.4.1...v0.4.2) (2026-12-31)
 
 
