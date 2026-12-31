@@ -12,6 +12,7 @@
 #include "D3DRenderer.h"
 #include "FramePacer.h"
 #include "HangWatchdog.h"
+#include "LogonTask.h"
 #include "CursorRenderer.h"
 #include "OsdRenderer.h"
 #include "UpdateChecker.h"
@@ -201,6 +202,7 @@ int WINAPI wWinMain(
     BetterMagnifier::CursorRendererSelfCheck();
     BetterMagnifier::FramePacerSelfCheck();
     BetterMagnifier::HangWatchdogSelfCheck();
+    BetterMagnifier::LogonTaskSelfCheck();
     BetterMagnifier::UpdateCheckerSelfCheck();
 
     // --self-check runs the pure-logic assertions and exits, so the suite is

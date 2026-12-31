@@ -419,8 +419,8 @@ nothing reaches the screen from anyone.
 source. `TrackPopupMenu` runs its own message loop until the tray menu closes, so
 a timer drives `Update` from inside it. That is also what lets the overlay cover
 the menu, so it is seen magnified like everyone else's; over a frozen view it
-would simply vanish. And `schtasks` was launched and waited
-for on every settings change, each tick of a slider included; now only when that
+would simply vanish. And the logon task was registered again
+on every settings change, each tick of a slider included; now only when that
 setting moves. Any other gap over half a second logs `The render loop stood
 still`, which is the line to look for when someone reports a freeze.
 
@@ -591,9 +591,14 @@ than at whatever level the last session left behind. Nothing else reads it.
 A **logon scheduled task**, not an `HKCU\...\Run` entry. The Run entry written
 until 0.3.1 never launched anything: the binary is `RequireAdministrator`, and
 Windows drops such an entry at logon rather than prompting for UAC — which is
-exactly the "it doesn't start at startup" report. `schtasks /Create /SC ONLOGON
-/RL HIGHEST` is the documented way round it, and `schtasks.exe` is on every
-machine, so there is no Task Scheduler COM plumbing to own.
+exactly the "it doesn't start at startup" report.
+
+It is registered through the Task Scheduler API (`LogonTask.cpp`). Until 0.4.2
+that was `schtasks /Create`, which has no switches for the settings that matter
+and leaves them at defaults meant for maintenance jobs: not started on battery,
+stopped when the charger is pulled, killed after 72 hours, and started at
+priority 7, which is below normal. A magnifier wants none of those, so the task
+definition states all four. The uninstaller deletes the task.
 
 The stale Run value is deleted on every call, and the task is registered at
 startup as well as on a settings change, so a copy that already had the setting

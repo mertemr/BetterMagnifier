@@ -298,7 +298,7 @@ private:
     // gone too long. The user is looking at the real desktop there.
     bool m_viewStale = false;
 
-    // What the logon task was last set to, so that schtasks runs when that
+    // What the logon task was last set to, so that it is touched when that
     // setting changes and not for every tick of every slider.
     bool m_logonTaskEnabled = false;
 

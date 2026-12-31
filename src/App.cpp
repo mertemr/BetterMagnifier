@@ -21,6 +21,7 @@
 
 #include "pch.h"
 #include "App.h"
+#include "LogonTask.h"
 #include "SystemCursor.h"
 #include "resource.h"
 #include "Logger.h"
@@ -67,54 +68,8 @@ bool LaunchedAtStartup()
     return enabled;
 }
 
-// =============================================================================
-// ApplyStartWithWindows — a scheduled task, not a Run entry
-// =============================================================================
-// The HKCU Run entry this used to write never actually launched anything: the
-// binary is RequireAdministrator, and Windows drops an elevated Run entry at
-// logon rather than prompting for UAC. A logon-triggered task with RL HIGHEST
-// is the documented way round it, and schtasks.exe ships with Windows, so
-// there is no Task Scheduler COM plumbing to own.
-//
-// The stale Run value is deleted on every call, so upgrading from the version
-// that wrote one does not leave it behind.
-// =============================================================================
-constexpr wchar_t kTaskName[] = L"BetterMagnifier";
-
-bool RunSchtasks(const std::wstring& args)
-{
-    wchar_t sysDir[MAX_PATH]{};
-    if (GetSystemDirectoryW(sysDir, MAX_PATH) == 0)
-    {
-        LOG_ERROR("GetSystemDirectoryW failed: {}", GetLastError());
-        return false;
-    }
-
-    // CreateProcessW rather than system(): CREATE_NO_WINDOW keeps a console
-    // from flashing over the desktop every time a setting changes.
-    std::wstring cmd = L"\"" + std::wstring(sysDir) + L"\\schtasks.exe\" " + args;
-
-    STARTUPINFOW        si{};
-    PROCESS_INFORMATION pi{};
-    si.cb = sizeof(si);
-
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-    {
-        LOG_ERROR("Could not launch schtasks: {}", GetLastError());
-        return false;
-    }
-
-    WaitForSingleObject(pi.hProcess, 10000);
-
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-
-    return code == 0;
-}
-
+// The Run value written until 0.3.1. It never launched anything (see
+// LogonTask.h) and is deleted wherever it is found.
 void RemoveLegacyRunEntry()
 {
     constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -122,42 +77,19 @@ void RemoveLegacyRunEntry()
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS)
     {
-        RegDeleteValueW(key, kTaskName);
+        RegDeleteValueW(key, L"BetterMagnifier");
         RegCloseKey(key);
     }
 }
 
-bool ApplyStartWithWindows(bool enable)
+void ApplyStartWithWindows(bool enable)
 {
     RemoveLegacyRunEntry();
 
-    if (!enable)
-    {
-        // schtasks returns non-zero for "no such task" as well as for a real
-        // failure, and the requested end state holds either way.
-        RunSchtasks(L"/Delete /TN \"" + std::wstring(kTaskName) + L"\" /F");
-        return true;
-    }
-
-    wchar_t exePath[MAX_PATH]{};
-    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0)
-    {
-        LOG_ERROR("GetModuleFileNameW failed: {}", GetLastError());
-        return false;
-    }
-
-    // /TR takes the whole command as one argument, and a path with spaces needs
-    // its own quotes inside that argument — hence the escaped pair.
-    const std::wstring args =
-        L"/Create /TN \"" + std::wstring(kTaskName) + L"\""
-        L" /TR \"\\\"" + std::wstring(exePath) + L"\\\" --startup\""
-        L" /SC ONLOGON /RL HIGHEST /F";
-
-    const bool ok = RunSchtasks(args);
-    if (!ok)
-        LOG_ERROR("Could not register the logon task");
-
-    return ok;
+    if (enable)
+        RegisterLogonTask();
+    else
+        RemoveLogonTask();
 }
 
 // =============================================================================
@@ -400,10 +332,10 @@ bool App::InitializeComponents()
 
     // Same reason, plus a migration: a copy that had this on was carrying a Run
     // entry Windows never honoured, and only a settings change would have
-    // replaced it with the logon task.
-    // Only when it is on: the off case would spawn schtasks on every launch to
-    // delete a task that is not there. Turning it off goes through the panel,
-    // which calls ApplySettings.
+    // replaced it with the logon task. It also brings a task registered by an
+    // older version up to date.
+    // Only when it is on: turning it off goes through the panel, which calls
+    // ApplySettings, and until then there is nothing to remove.
     m_logonTaskEnabled = m_settings.General().startWithWindows;
     if (m_logonTaskEnabled)
         ApplyStartWithWindows(true);
@@ -2081,8 +2013,8 @@ void App::ApplySettings()
             m_monitorManager.SetZoom(i, ms.minZoom);
     }
 
-    // schtasks is a process launch this thread waits for, and nothing is drawn
-    // meanwhile. Only when there is something to tell it.
+    // Only when it changed. This runs for every tick of every slider, and
+    // nothing is drawn while the Task Scheduler answers.
     if (g.startWithWindows != m_logonTaskEnabled)
     {
         m_logonTaskEnabled = g.startWithWindows;

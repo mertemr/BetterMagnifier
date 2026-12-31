@@ -237,8 +237,11 @@ Section "un.${APP_NAME}"
     DeleteRegKey HKLM "Software\${APP_NAME}"
     DeleteRegKey HKLM "${UNINST_KEY}"
 
-    ; Written by the "Start with Windows" setting. Left behind it would point at
-    ; a binary that no longer exists.
+    ; Written by the "Start with Windows" setting: a logon task, and before 0.3.1
+    ; a Run value. Left behind either would point at a binary that no longer
+    ; exists. schtasks fails when there is no task, which is fine.
+    nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /TN "${APP_NAME}" /F'
+    Pop $0
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
 SectionEnd
 
