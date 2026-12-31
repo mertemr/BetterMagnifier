@@ -52,6 +52,21 @@ static std::wstring GetAppVersionString()
         HIWORD(info->dwFileVersionLS), LOWORD(info->dwFileVersionLS));
 }
 
+// Whether Windows granted UIAccess, which decides if the overlay can get above
+// shell flyouts. Asked of the token rather than assumed from the manifest: the
+// manifest only requests it.
+static bool HasUiAccess()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+        return false;
+
+    DWORD value = 0, size = 0;
+    const BOOL ok = GetTokenInformation(token, TokenUIAccess, &value, sizeof(value), &size);
+    CloseHandle(token);
+    return ok && value != 0;
+}
+
 int WINAPI wWinMain(
     _In_ HINSTANCE hInstance,
     _In_opt_ HINSTANCE /*hPrevInstance*/,
@@ -156,6 +171,7 @@ int WINAPI wWinMain(
     constexpr bool kIsDebugBuild = false;
 #endif
     LOG_INFO("Debug build: {}", kIsDebugBuild ? "yes" : "no");
+    LOG_INFO("UIAccess: {}", HasUiAccess() ? "yes" : "no");
 
     // ── Pointer-hiding capability ──
     //

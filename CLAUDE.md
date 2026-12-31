@@ -26,6 +26,7 @@ the Windows App SDK through `PackageReference`.
 .\bm.ps1 kill       # kill stray instances
 .\bm.ps1 installer  # Release + the NSIS setup (needs NSIS; it says how)
 .\bm.ps1 check-update  # ask the build what the latest release is
+.\bm.ps1 uiaccess   # the UIAccess variant, for tools\uiaccess-trial.ps1
 ```
 
 `TreatWarningAsError` is on for both configurations. A warning is a build failure.

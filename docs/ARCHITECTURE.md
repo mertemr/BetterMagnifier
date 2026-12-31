@@ -210,6 +210,22 @@ capture pipeline is not the obstacle here; the remaining problem is strictly
 z-order, and the fix for it is UIAccess, which requires a signed binary
 installed in a trusted location.
 
+**UIAccess was tried and it works.** Windows sorts top-level windows into bands
+before it looks at topmost, and shell flyouts sit in higher ones than any
+ordinary window can reach: quick settings in band 4, Start and the taskbar with
+it in band 6, the overlay in band 1. That is why a flyout showed up twice, and
+why `SetWindowPos` never helped. A process with UIAccess gets its topmost windows
+in band 2, which despite the number is above both. Measured with quick settings
+and Start open: the overlay was the topmost window over each.
+
+Windows grants it only to a binary that asks for it in the manifest, carries a
+signature chaining to a root the machine trusts, and runs from Program Files. A
+build that asks without the other two does not start, so it is off by default
+(`BmUiAccess` in the vcxproj). `.\bm.ps1 uiaccess` builds that variant and
+`tools/uiaccess-trial.ps1` installs and removes it on one machine with a
+throwaway certificate. Releases can turn it on once they are signed with a real
+one. The log says `UIAccess: yes` when it was granted.
+
 **A middle path exists and is unexplored:** host a `WC_MAGNIFIER` control per
 monitor in its own window (`MagSetWindowSource` + `MagSetWindowFilterList`).
 That is what Windows Magnifier's lens and docked modes use, it shows menus

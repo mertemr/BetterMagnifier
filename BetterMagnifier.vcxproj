@@ -106,6 +106,14 @@
 
   <PropertyGroup Label="UserMacros" />
 
+  <!-- uiAccess in the generated manifest. Off unless asked for, because Windows
+       refuses to start a uiAccess binary that is not both signed by a trusted
+       chain and installed under Program Files: turning it on for an ordinary
+       build produces an exe that does not run. See tools\uiaccess-trial.ps1. -->
+  <PropertyGroup>
+    <BmUiAccess Condition="'$(BmUiAccess)'==''">false</BmUiAccess>
+  </PropertyGroup>
+
   <PropertyGroup>
     <OutDir>$(ProjectDir)bin\$(Configuration)-$(Platform)\</OutDir>
     <IntDir>$(ProjectDir)obj\$(Configuration)-$(Platform)\</IntDir>
@@ -149,6 +157,7 @@
            because mt.exe cannot merge two different level values (c1010001);
            see src\app.manifest. -->
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACUIAccess>$(BmUiAccess)</UACUIAccess>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- windowsapp.lib: C++/WinRT runtime.
            Microsoft.WindowsAppRuntime.Bootstrap.lib: the auto-initializer. -->
@@ -181,6 +190,7 @@
            because mt.exe cannot merge two different level values (c1010001);
            see src\app.manifest. -->
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACUIAccess>$(BmUiAccess)</UACUIAccess>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
@@ -213,6 +223,7 @@
            because mt.exe cannot merge two different level values (c1010001);
            see src\app.manifest. -->
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACUIAccess>$(BmUiAccess)</UACUIAccess>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- windowsapp.lib: C++/WinRT runtime.
            Microsoft.WindowsAppRuntime.Bootstrap.lib: the auto-initializer. -->
@@ -245,6 +256,7 @@
            because mt.exe cannot merge two different level values (c1010001);
            see src\app.manifest. -->
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACUIAccess>$(BmUiAccess)</UACUIAccess>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
