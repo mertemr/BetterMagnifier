@@ -1844,7 +1844,7 @@ void App::OnZoomStep(int direction)
 
             m_monitorManager.SetZoom(i, startZoom);
 
-            LOG_INFO("Monitor {} zoom on ({:.2f}x) — Win+Plus / Ctrl+Alt+wheel", i, startZoom);
+            LOG_DEBUG("Monitor {} zoom on ({:.2f}x) — Win+Plus / Ctrl+Alt+wheel", i, startZoom);
             return;
         }
 
@@ -1869,7 +1869,7 @@ void App::OnZoomStep(int direction)
             }
 
             m_monitorManager.ToggleZoom(i);
-            LOG_INFO("Monitor {} zoom off (stepped down to minZoom)", i);
+            LOG_DEBUG("Monitor {} zoom off (stepped down to minZoom)", i);
         }
 
         return;

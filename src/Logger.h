@@ -7,6 +7,11 @@
 // matters most when the process is about to die and buffered output would take
 // the interesting part with it.
 //
+// Bounded: a file rolls over at kMaxFileBytes and only the newest kKeepFiles are
+// kept, so the folder never holds more than about 20 MB however long the
+// application stays up. Release writes INFO and above; anything that happens on
+// ordinary use, like crossing onto a magnified monitor, belongs in LOG_DEBUG.
+//
 //   LOG_INFO ("Overlay created: {}x{}", w, h);
 //   LOG_ERROR("DXGI capture failed: 0x{:08X}", hr);
 //   LOG_DEBUG("Frame time: {} ms", deltaMs);   // compiled out in Release
@@ -24,6 +29,8 @@
 #include <thread>
 #include <filesystem>
 #include <iostream>
+#include <algorithm>
+#include <vector>
 #include <windows.h>
 
 namespace BetterMagnifier {
@@ -65,6 +72,9 @@ public:
         return instance;
     }
 
+    static constexpr size_t kMaxFileBytes = 2 * 1024 * 1024;
+    static constexpr size_t kKeepFiles    = 10;
+
     // Call once at startup. Entries below minLevel are dropped.
     bool Initialize(const std::filesystem::path& logDirectory = L".",
                     LogLevel minLevel = LogLevel::Debug)
@@ -81,35 +91,79 @@ public:
             return false;
         }
 
-        // One file per run, named for the start time: BetterMagnifier_2026-03-02_11-40-50.log
-        const auto now = std::chrono::system_clock::now();
-        const auto timeT = std::chrono::system_clock::to_time_t(now);
-        std::tm localTm{};
-        localtime_s(&localTm, &timeT);
-
-        auto filename = std::format(L"BetterMagnifier_{:04d}-{:02d}-{:02d}_{:02d}-{:02d}-{:02d}.log",
-            localTm.tm_year + 1900, localTm.tm_mon + 1, localTm.tm_mday,
-            localTm.tm_hour, localTm.tm_min, localTm.tm_sec);
-
-        auto fullPath = logDirectory / filename;
-
-        m_fileStream.open(fullPath, std::ios::out | std::ios::app);
-        if (!m_fileStream.is_open())
+        m_directory = logDirectory;
+        if (!OpenNewFile())
         {
             OutputDebugStringW(L"[Logger] Could not open the log file\n");
             return false;
         }
 
         m_initialized = true;
+        return true;
+    }
+
+private:
+    // Named for the time it was opened, BetterMagnifier_2026-03-02_11-40-50.log,
+    // so that sorting by name is sorting by age. Assumes the mutex is held.
+    bool OpenNewFile()
+    {
+        const auto now = std::chrono::system_clock::now();
+        const auto timeT = std::chrono::system_clock::to_time_t(now);
+        std::tm localTm{};
+        localtime_s(&localTm, &timeT);
+
+        const auto stem = std::format(L"{}{:04d}-{:02d}-{:02d}_{:02d}-{:02d}-{:02d}", kPrefix,
+            localTm.tm_year + 1900, localTm.tm_mon + 1, localTm.tm_mday,
+            localTm.tm_hour, localTm.tm_min, localTm.tm_sec);
+
+        // Two in one second: a diagnostic run beside the app, or a rollover
+        // under a flood. '_' sorts after '.', so the order still holds.
+        std::error_code ec;
+        auto fullPath = m_directory / (stem + L".log");
+        for (int n = 2; n < 10 && std::filesystem::exists(fullPath, ec); ++n)
+            fullPath = m_directory / std::format(L"{}_{}.log", stem, n);
+
+        if (m_fileStream.is_open())
+            m_fileStream.close();
+        m_fileStream.clear();
+        m_fileStream.open(fullPath, std::ios::out | std::ios::app);
+        m_written = 0;
+        if (!m_fileStream.is_open())
+            return false;
 
         WriteRaw("════════════════════════════════════════════════════════════");
         WriteRaw(std::format("  BetterMagnifier Logger Initialized"));
         WriteRaw(std::format("  Log File: {}", fullPath.string()));
         WriteRaw("════════════════════════════════════════════════════════════");
 
+        PruneOldFiles();
         return true;
     }
 
+    // Only names this class makes; anything else in the folder is somebody
+    // else's. A file that will not go, because another instance has it open, is
+    // left for next time.
+    void PruneOldFiles()
+    {
+        std::vector<std::filesystem::path> files;
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(m_directory, ec), end; !ec && it != end; it.increment(ec))
+        {
+            const std::wstring name = it->path().filename().wstring();
+            if (name.starts_with(kPrefix) && name.ends_with(L".log"))
+                files.push_back(it->path());
+        }
+
+        if (files.size() <= kKeepFiles)
+            return;
+
+        std::sort(files.begin(), files.end());
+        files.resize(files.size() - kKeepFiles);
+        for (const auto& old : files)
+            std::filesystem::remove(old, ec);
+    }
+
+public:
     // source_location is taken as a parameter rather than read here: it has to
     // be captured at the call site, which is what the LOG_* macros do.
     template<typename... Args>
@@ -158,11 +212,15 @@ public:
             if (m_fileStream.is_open())
             {
                 m_fileStream << logLine << '\n';
+                m_written += logLine.size() + 1;
 
                 // Flushed per line. Volume here is low enough that it costs
                 // nothing measurable, and the lines worth reading are usually
                 // the ones written just before something killed the process.
                 m_fileStream.flush();
+
+                if (m_written >= kMaxFileBytes)
+                    OpenNewFile();
             }
 
             std::wstring wLogLine(logLine.begin(), logLine.end());
@@ -242,8 +300,12 @@ private:
         return static_cast<unsigned int>(std::hash<std::thread::id>{}(id));
     }
 
+    static constexpr std::wstring_view kPrefix = L"BetterMagnifier_";
+
     std::mutex    m_mutex;
     std::ofstream m_fileStream;
+    std::filesystem::path m_directory;
+    size_t        m_written     = 0;
     LogLevel      m_minLevel    = LogLevel::Debug;
     bool          m_initialized = false;
 };

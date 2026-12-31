@@ -140,7 +140,7 @@ void PointerInput::SetEnabled(bool enabled)
     if (m_snapshot)
         m_snapshot->pointerScaled.store(enabled, std::memory_order_relaxed);
 
-    LOG_INFO("Pointer scaling {}", enabled ? "ON" : "OFF");
+    LOG_DEBUG("Pointer scaling {}", enabled ? "ON" : "OFF");
 
     // Reported on the way out, where logging is free, because the hook must not
     // log. These three numbers are the only evidence of how the injected path
@@ -150,15 +150,15 @@ void PointerInput::SetEnabled(bool enabled)
     // is driving the cursor.
     if (!enabled)
     {
-        LOG_INFO("Injected moves this session: echo={} staleEcho={} foreign={}",
-                 m_echoLive.exchange(0, std::memory_order_relaxed),
-                 m_echoStale.exchange(0, std::memory_order_relaxed),
-                 m_foreignInjected.exchange(0, std::memory_order_relaxed));
+        LOG_DEBUG("Injected moves this session: echo={} staleEcho={} foreign={}",
+                  m_echoLive.exchange(0, std::memory_order_relaxed),
+                  m_echoStale.exchange(0, std::memory_order_relaxed),
+                  m_foreignInjected.exchange(0, std::memory_order_relaxed));
 
-        LOG_INFO("Monitor lock this session: clamped={} atSpentEdge={} released={}",
-                 m_clampHits.exchange(0, std::memory_order_relaxed),
-                 m_clampSaturated.exchange(0, std::memory_order_relaxed),
-                 m_breakouts.exchange(0, std::memory_order_relaxed));
+        LOG_DEBUG("Monitor lock this session: clamped={} atSpentEdge={} released={}",
+                  m_clampHits.exchange(0, std::memory_order_relaxed),
+                  m_clampSaturated.exchange(0, std::memory_order_relaxed),
+                  m_breakouts.exchange(0, std::memory_order_relaxed));
     }
 }
 

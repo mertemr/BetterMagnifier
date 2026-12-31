@@ -264,7 +264,7 @@ CapturedFrame DXGICapture::AcquireFrame(UINT timeoutMs)
             // Once per session, for diagnosing the copy out of this texture.
             D3D11_TEXTURE2D_DESC desc{};
             result.texture->GetDesc(&desc);
-            LOG_INFO("Duplication texture: {}x{} format={} bind=0x{:X} misc=0x{:X} usage={}",
+            LOG_DEBUG("Duplication texture: {}x{} format={} bind=0x{:X} misc=0x{:X} usage={}",
                 desc.Width, desc.Height, static_cast<unsigned>(desc.Format),
                 desc.BindFlags, desc.MiscFlags, static_cast<unsigned>(desc.Usage));
 
@@ -506,6 +506,8 @@ bool DXGICapture::Reinitialize()
         return false;
     }
 
+    const auto lostMs = std::chrono::duration_cast<std::chrono::milliseconds>(LostFor(now)).count();
+
     m_initialized = true;
     m_needsReinit = false;
     m_lostSince   = {};
@@ -514,8 +516,11 @@ bool DXGICapture::Reinitialize()
     m_dirtyKnown  = false;
     m_dirtyRects.clear();
 
-    LOG_INFO("DXGICapture recovered ({}x{} desktop, rotation {})",
-        m_width, m_height, RotationName(m_rotation));
+    // Reopening on every zoom-on comes through here too and takes no time. Only
+    // a session that was really gone is worth a line in a shipped log.
+    if (lostMs >= 50)
+        LOG_INFO("DXGICapture recovered after {} ms ({}x{} desktop, rotation {})",
+            lostMs, m_width, m_height, RotationName(m_rotation));
     return true;
 }
 

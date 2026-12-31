@@ -325,7 +325,7 @@ void MonitorManager::ToggleZoom(size_t monitorIndex)
     if (!mon) return;
 
     mon->zoom.isActive = !mon->zoom.isActive;
-    LOG_INFO("Monitor {} zoom {}", monitorIndex, mon->zoom.isActive ? "ON" : "OFF");
+    LOG_DEBUG("Monitor {} zoom {}", monitorIndex, mon->zoom.isActive ? "ON" : "OFF");
 
     if (!mon->zoom.isActive)
     {
