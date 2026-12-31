@@ -119,6 +119,18 @@ public:
 
     bool Initialize();
 
+    // The GPU went away underneath us: a driver reset, an update, an adapter
+    // switch. Nothing made with the old device works again, and nothing says so
+    // unless asked; every draw simply stops reaching the screen.
+    bool IsDeviceLost() const
+    {
+        return !m_device || FAILED(m_device->GetDeviceRemovedReason());
+    }
+
+    // Drop everything and start over on a new device. The caller recreates the
+    // swap chains, and whatever else it had made with GetDevice().
+    bool Reinitialize();
+
     bool CreateSwapChainForWindow(HWND hwnd, UINT width, UINT height, size_t index);
 
     // Stretches srcRect to fill the whole target.

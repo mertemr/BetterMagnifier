@@ -204,10 +204,14 @@ void TrayIcon::ShowContextMenu()
     // not dismiss when you click away from it.
     SetForegroundWindow(m_hwnd);
 
+    SetTimer(m_hwnd, kMenuTickTimer, USER_TIMER_MINIMUM, nullptr);
+
     UINT cmd = TrackPopupMenu(
         hMenu,
         TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
         pt.x, pt.y, 0, m_hwnd, nullptr);
+
+    KillTimer(m_hwnd, kMenuTickTimer);
 
     DestroyMenu(hMenu);
 

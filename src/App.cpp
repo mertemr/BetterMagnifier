@@ -271,8 +271,7 @@ bool App::CreateMessageWindow()
 
 // Reinstall everything the secure desktop tore down.
 //
-// Capture recovers on its own (DXGICapture::Reinitialize retries twice a
-// second), but the low-level hooks do not: Windows detaches them and never
+// Capture recovers on its own (DXGICapture::Reinitialize keeps retrying), but the low-level hooks do not: Windows detaches them and never
 // puts them back, so Win+Plus and Ctrl+Alt+wheel stay dead. RegisterHotKey
 // bindings usually survive, and re-registering them is cheap insurance.
 void App::OnSessionUnlock()
@@ -405,7 +404,8 @@ bool App::InitializeComponents()
     // Only when it is on: the off case would spawn schtasks on every launch to
     // delete a task that is not there. Turning it off goes through the panel,
     // which calls ApplySettings.
-    if (m_settings.General().startWithWindows)
+    m_logonTaskEnabled = m_settings.General().startWithWindows;
+    if (m_logonTaskEnabled)
         ApplyStartWithWindows(true);
     else
         RemoveLegacyRunEntry();
@@ -467,6 +467,8 @@ int App::Run()
 
     m_running = true;
     MSG msg{};
+
+    m_watchdog.Start([this] { OnRenderHang(); });
 
     LOG_INFO("Message loop started");
 
@@ -582,7 +584,7 @@ void App::UpdatePointerCompositing(bool anyMonitorZoomed, bool pointerOnMagnifie
 
     const bool want = pointerOnMagnified && possible;
 
-    m_inputThread.Pointer().SetAlignFrozenEntry(possible);
+    m_inputThread.Pointer().SetAlignFrozenEntry(possible && !m_viewStale);
 
     // Checked on the transition into magnifying rather than per frame: that is
     // the moment it matters and it costs one FindWindow.
@@ -709,10 +711,98 @@ void App::UpdateOsd(size_t monitorIndex, const MonitorInfo& mon)
 }
 
 // =============================================================================
+// OnRenderHang / RecoverDevice — not leaving the user behind a dead picture
+// =============================================================================
+//
+// OnRenderHang runs on the watchdog's thread while this one is stuck. Hiding the
+// windows is not available to it: ShowWindow needs the owning thread to answer.
+// Changing a layered window's opacity does not, and takes the picture off screen
+// just the same. Then the pointer, which is hidden and drawn by the thread that
+// has stopped. Update puts all of it back if that thread ever comes round.
+// =============================================================================
+void App::OnRenderHang()
+{
+    for (auto& slot : m_visibleOverlays)
+    {
+        if (HWND hwnd = slot.load(std::memory_order_relaxed))
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+    }
+
+    SystemCursor::Restore();
+    m_inputThread.Pointer().SetEnabled(false);
+}
+
+bool App::RecoverDevice()
+{
+    const auto now = std::chrono::steady_clock::now();
+    if (m_lastDeviceRecovery != std::chrono::steady_clock::time_point{}
+        && now - m_lastDeviceRecovery < std::chrono::seconds(1))
+    {
+        return false;
+    }
+    m_lastDeviceRecovery = now;
+
+    LOG_ERROR("The GPU device is gone, rebuilding on a new one");
+
+    // Uncover the desktop first. What follows can take a while, and can fail.
+    for (auto& overlay : m_overlays)
+        overlay.Hide();
+    UpdatePointerCompositing(false, false);
+
+    // Everything made with the old device, captures before the device itself.
+    m_captures.clear();
+    m_cursorCache.Clear();
+    m_osdCache.Clear();
+
+    if (!m_renderer.Reinitialize())
+        return false;
+
+    m_cursorCache.Initialize(m_renderer.GetDevice());
+    m_osdCache.Initialize(m_renderer.GetDevice());
+
+    // The per-monitor half is exactly what a display change rebuilds.
+    OnDisplayChange();
+    m_awaitFirstFrame.fill(true);
+
+    LOG_INFO("GPU device recovered");
+    return true;
+}
+
+// =============================================================================
 // Update — once per loop iteration
 // =============================================================================
-void App::Update()
+void App::Update(bool idle)
 {
+    const auto tickStart = std::chrono::steady_clock::now();
+
+    if (m_lastTick != std::chrono::steady_clock::time_point{}
+        && tickStart - m_lastTick > kStallWarning)
+    {
+        LOG_WARN("The render loop stood still for {} ms while magnifying",
+                 std::chrono::duration_cast<std::chrono::milliseconds>(
+                     tickStart - m_lastTick).count());
+    }
+
+    if (m_watchdog.ConsumeTrip())
+    {
+        LOG_WARN("Render thread is back, putting the magnified view up again");
+        for (auto& overlay : m_overlays)
+            overlay.MakeOpaque();
+
+        // The watchdog switched it off behind our back. Saying so is what makes
+        // UpdatePointerCompositing switch it on again below.
+        m_pointerCompositing = false;
+    }
+
+    if (m_renderer.IsDeviceLost() && !RecoverDevice())
+    {
+        m_lastTick = {};
+        m_watchdog.Beat(false);
+        if (idle)
+            m_frameWaiter.WaitOrMessage(std::chrono::milliseconds(50));
+        return;
+    }
+
     m_status.monitorCount.store(m_overlays.size(), std::memory_order_relaxed);
     m_presentedThisTick = false;
 
@@ -735,6 +825,7 @@ void App::Update()
     bool   pointerOnMagnified = false;
     size_t activeCount = 0;
     float  singleZoom  = 1.0f;   // only meaningful when activeCount == 1
+    m_viewStale = false;
     const size_t count = m_overlays.size();
 
     for (size_t i = 0; i < count; ++i)
@@ -817,10 +908,14 @@ void App::Update()
         else if (m_captures[i].NeedsReinit())
         {
             // Duplication is lost on things like a fullscreen game taking the
-            // output. Retrying is free; failure just means trying again next
-            // frame.
+            // output. Reinitialize paces itself; failure just means trying
+            // again a little later.
             m_captures[i].Reinitialize();
         }
+
+        // Gone for good, as far as anyone looking at it is concerned. Until now
+        // the last frame stood in; see RenderMonitor.
+        const bool stale = m_captures[i].LostFor(tickStart) >= DXGICapture::kStaleAfter;
 
         if (mon->zoom.isActive)
         {
@@ -828,8 +923,26 @@ void App::Update()
             ++activeCount;
             singleZoom = mon->zoom.zoomLevel;
 
-            if (PtInRect(&mon->bounds, cursor))
+            if (!stale && PtInRect(&mon->bounds, cursor))
                 pointerOnMagnified = true;
+        }
+
+        if (stale)
+        {
+            if (m_overlays[i].IsVisible())
+            {
+                LOG_WARN("Monitor {} has not been capturable for {} s, showing the real "
+                         "desktop until it is", i, DXGICapture::kStaleAfter.count());
+                m_overlays[i].Hide();
+            }
+
+            m_viewStale = true;
+            m_awaitFirstFrame[slot] = true;
+
+            // Nothing is drawn, but the slot is still spent; see FramePacer.
+            if (m_pacers[slot].Due(tickStart))
+                m_pacers[slot].Serviced(tickStart);
+            continue;
         }
 
         if (!m_overlays[i].IsVisible())
@@ -848,10 +961,28 @@ void App::Update()
     // A periodic backstop only. The real mechanism is event-driven
     // (WM_APP_ASSERT_TOPMOST); this catches whatever slips past it, and is
     // rate-limited inside AssertOverlaysTopmost.
-    if (anyActive)
+    //
+    // Not from inside the tray menu (idle is false there). The menu belongs to
+    // this thread, so the overlay would win against it every time and cover it.
+    if (anyActive && idle)
         AssertOverlaysTopmost(true);
 
     ApplyRenderThreadPriority(anyActive);
+
+    bool anyVisible = false;
+    for (size_t i = 0; i < m_visibleOverlays.size(); ++i)
+    {
+        const bool visible = i < count && m_overlays[i].IsVisible();
+        anyVisible |= visible;
+        m_visibleOverlays[i].store(visible ? m_overlays[i].GetHwnd() : nullptr,
+                                   std::memory_order_relaxed);
+    }
+    m_watchdog.Beat(anyVisible);
+    m_lastTick = anyVisible ? std::chrono::steady_clock::now()
+                            : std::chrono::steady_clock::time_point{};
+
+    if (!idle)
+        return;
 
     // -- Idle until the next monitor is due a frame --
     //
@@ -1031,9 +1162,11 @@ void App::RenderMonitor(size_t monitorIndex)
     if (!mon)
         return;
 
+    // Deliberately no early return when the capture is gone. Losing it used to
+    // stop the drawing too, and with the real pointer hidden that froze the
+    // pointer along with the picture for as long as recovery took. The renderer
+    // still has the last frame, and panning and pointing across it work.
     auto& capture = m_captures[monitorIndex];
-    if (!capture.IsInitialized())
-        return;
 
     // -- Frame pacing --
     //
@@ -1067,14 +1200,18 @@ void App::RenderMonitor(size_t monitorIndex)
     // frame of a new session is the current desktop and normally arrives at
     // once; the bound is only there so a session that never delivers cannot
     // stall the loop. Spent after one attempt whatever the outcome.
-    UINT acquireTimeout = 0;
-    if (m_awaitFirstFrame[pacerSlot])
+    CapturedFrame frame{};
+    if (capture.IsInitialized())
     {
-        m_awaitFirstFrame[pacerSlot] = false;
-        acquireTimeout = kFirstFrameTimeoutMs;
-    }
+        UINT acquireTimeout = 0;
+        if (m_awaitFirstFrame[pacerSlot])
+        {
+            m_awaitFirstFrame[pacerSlot] = false;
+            acquireTimeout = kFirstFrameTimeoutMs;
+        }
 
-    CapturedFrame frame = capture.AcquireFrame(acquireTimeout);
+        frame = capture.AcquireFrame(acquireTimeout);
+    }
 
     // -- Keep the intermediate texture current, whatever we decide to draw --
     //
@@ -1943,7 +2080,13 @@ void App::ApplySettings()
             m_monitorManager.SetZoom(i, ms.minZoom);
     }
 
-    ApplyStartWithWindows(g.startWithWindows);
+    // schtasks is a process launch this thread waits for, and nothing is drawn
+    // meanwhile. Only when there is something to tell it.
+    if (g.startWithWindows != m_logonTaskEnabled)
+    {
+        m_logonTaskEnabled = g.startWithWindows;
+        ApplyStartWithWindows(g.startWithWindows);
+    }
 }
 
 // =============================================================================
@@ -2198,6 +2341,11 @@ LRESULT CALLBACK App::MessageWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             s_instance->m_trayIcon.HandleMessage(wParam, lParam);
         return 0;
 
+    case WM_TIMER:
+        if (s_instance && s_instance->m_running && wParam == TrayIcon::kMenuTickTimer)
+            s_instance->Update(false);
+        return 0;
+
     case WM_DISPLAYCHANGE:
         if (s_instance)
             s_instance->OnDisplayChange();
@@ -2329,6 +2477,9 @@ void App::Shutdown()
     LOG_INFO("App shutting down");
 
     m_running = false;
+
+    // Teardown is allowed to take its time without being mistaken for a hang.
+    m_watchdog.Stop();
 
     // Before anything else can fail: give the pointer back. Every other
     // teardown step is recoverable by restarting the app; a hidden pointer is

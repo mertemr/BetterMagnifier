@@ -373,6 +373,29 @@ bool D3DRenderer::Initialize()
     return true;
 }
 
+bool D3DRenderer::Reinitialize()
+{
+    // Swap chains and textures before the device that made them. Everything not
+    // listed here is overwritten by Initialize.
+    m_renderTargets.clear();
+
+    if (m_context)
+    {
+        m_context->ClearState();
+        m_context->Flush();
+    }
+
+#ifdef _DEBUG
+    m_debug.Reset();
+#endif
+
+    m_context.Reset();
+    m_device.Reset();
+    m_dxgiFactory.Reset();
+
+    return Initialize();
+}
+
 // =============================================================================
 // CreateDevice — D3D11 Device + Context + DXGI Factory
 // =============================================================================
@@ -1210,9 +1233,9 @@ void D3DRenderer::Present(size_t targetIndex, bool vSync)
 
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
     {
+        // App::Update sees IsDeviceLost on its next tick and rebuilds.
         LOG_ERROR("GPU device lost! Reason: 0x{:08X}",
             static_cast<unsigned long>(m_device->GetDeviceRemovedReason()));
-        // TODO: Full device recovery
     }
 }
 

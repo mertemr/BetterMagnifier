@@ -102,6 +102,16 @@ public:
     bool Suspend();
     bool Resume();
 
+    // How long the session has been missing without having been asked to go.
+    // Zero while it is running or suspended.
+    std::chrono::steady_clock::duration LostFor(
+        std::chrono::steady_clock::time_point now) const;
+
+    // Up to here the last frame is worth showing: most losses are a desktop
+    // switch or a mode change and are over in one to three seconds. Past it the
+    // picture is a lie, and the real desktop is the better thing to look at.
+    static constexpr std::chrono::seconds kStaleAfter{3};
+
     bool IsInitialized() const { return m_initialized; }
     bool NeedsReinit()   const { return m_needsReinit; }
     bool IsSuspended()   const { return m_suspended; }
@@ -168,8 +178,11 @@ private:
     std::vector<RECT>    m_dirtyRects;
     bool                 m_dirtyKnown = false;
 
-    // Throttles recovery attempts; see kReinitInterval.
+    // Throttles recovery attempts; see Reinitialize.
     std::chrono::steady_clock::time_point m_lastReinitAttempt{};
+
+    // Default-constructed while the session is healthy or suspended.
+    std::chrono::steady_clock::time_point m_lostSince{};
 };
 
 } // namespace BetterMagnifier

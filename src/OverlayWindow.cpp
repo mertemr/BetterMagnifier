@@ -158,7 +158,7 @@ bool OverlayWindow::Create(HINSTANCE hInstance, const MonitorInfo& monitorInfo, 
     // all.
     if (!UseFlipOverlay())
     {
-        if (!SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA))
+        if (!MakeOpaque())
         {
             LOG_ERROR("SetLayeredWindowAttributes failed: {} — the overlay may not be visible",
                 GetLastError());
@@ -208,6 +208,11 @@ void OverlayWindow::Hide()
         m_visible = false;
         LOG_DEBUG("Overlay gizlendi: monitor={}", m_monitorIndex);
     }
+}
+
+bool OverlayWindow::MakeOpaque()
+{
+    return SetLayeredWindowAttributes(m_hwnd, 0, 255, LWA_ALPHA) != FALSE;
 }
 
 bool OverlayWindow::IsVisible() const

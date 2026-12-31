@@ -30,6 +30,11 @@ public:
     void Hide();
     bool IsVisible() const;
 
+    // Fully opaque, which is how the window normally is. The hang watchdog makes
+    // it transparent, the one way to take a window off screen that does not need
+    // the thread that owns it.
+    bool MakeOpaque();
+
     void Reposition(const RECT& bounds);
 
     // Menus and popups are also HWND_TOPMOST and are created after us, so they

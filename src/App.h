@@ -23,6 +23,7 @@
 #include "ControlPanel.h"
 #include "UpdateChecker.h"
 #include "FramePacer.h"
+#include "HangWatchdog.h"
 
 #include <windows.h>
 #include <vector>
@@ -65,7 +66,16 @@ private:
     // false and asserts unconditionally, as it always has.
     void AssertOverlaysTopmost(bool onlyIfCovered = false);
 
-    void Update();
+    // idle false skips the wait at the end, for a caller that is not Run: the
+    // tray menu's modal loop has a pace of its own.
+    void Update(bool idle = true);
+
+    // Rebuild on a new device after the old one was removed. False while that is
+    // not possible yet; the desktop is uncovered in the meantime.
+    bool RecoverDevice();
+
+    // Watchdog thread, while this one is stuck. Atomics and window handles only.
+    void OnRenderHang();
     void RenderMonitor(size_t monitorIndex);
 
     // Push the settings' frame-rate ceiling into every monitor's pacer.
@@ -269,6 +279,28 @@ private:
     // until it arrives there is nothing at all to draw. See RenderMonitor.
     std::array<bool, StatusSnapshot::kMaxMonitors> m_awaitFirstFrame{};
     static constexpr UINT kFirstFrameTimeoutMs = 100;
+
+    // ── Not leaving the user behind a dead picture ──
+    HangWatchdog m_watchdog;
+
+    // Overlays currently on screen, for the watchdog. m_overlays itself is off
+    // limits to it: the vector is rebuilt on a display change.
+    std::array<std::atomic<HWND>, StatusSnapshot::kMaxMonitors> m_visibleOverlays{};
+
+    // End of the last tick with something magnified; default-constructed
+    // otherwise. A gap in it is a stall, and worth a line in the log.
+    std::chrono::steady_clock::time_point m_lastTick{};
+    static constexpr std::chrono::milliseconds kStallWarning{500};
+
+    std::chrono::steady_clock::time_point m_lastDeviceRecovery{};
+
+    // A magnified monitor whose overlay is down because its capture has been
+    // gone too long. The user is looking at the real desktop there.
+    bool m_viewStale = false;
+
+    // What the logon task was last set to, so that schtasks runs when that
+    // setting changes and not for every tick of every slider.
+    bool m_logonTaskEnabled = false;
 
     // Latched so SetThreadPriority is called on the transition rather than
     // every tick.

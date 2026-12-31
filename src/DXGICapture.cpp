@@ -12,9 +12,11 @@ namespace BetterMagnifier {
 
 namespace {
 
-// How long to wait between recovery attempts. While the workstation is locked
-// every DuplicateOutput call fails, so retrying per frame only spams the log.
-constexpr auto kReinitInterval = std::chrono::milliseconds(500);
+// How long to wait between recovery attempts. Eager while the loss is fresh,
+// because the user is looking at a still picture until it works. Slow after
+// that: on a locked workstation every attempt fails, for as long as it is locked.
+constexpr auto kReinitIntervalFresh = std::chrono::milliseconds(100);
+constexpr auto kReinitIntervalStale = std::chrono::milliseconds(500);
 
 const char* RotationName(DXGI_MODE_ROTATION rotation)
 {
@@ -54,6 +56,7 @@ DXGICapture::DXGICapture(DXGICapture&& other) noexcept
     , m_dirtyRects(std::move(other.m_dirtyRects))
     , m_dirtyKnown(other.m_dirtyKnown)
     , m_lastReinitAttempt(other.m_lastReinitAttempt)
+    , m_lostSince(other.m_lostSince)
 {
     other.m_device = nullptr;
     other.m_context = nullptr;
@@ -84,6 +87,7 @@ DXGICapture& DXGICapture::operator=(DXGICapture&& other) noexcept
         m_dirtyRects        = std::move(other.m_dirtyRects);
         m_dirtyKnown        = other.m_dirtyKnown;
         m_lastReinitAttempt = other.m_lastReinitAttempt;
+        m_lostSince         = other.m_lostSince;
 
         other.m_device = nullptr;
         other.m_context = nullptr;
@@ -149,11 +153,13 @@ bool DXGICapture::Initialize(ID3D11Device* device, IDXGIOutput* output)
         // locked used to kill capture permanently for exactly that reason.
         m_initialized = false;
         m_needsReinit = true;
+        m_lostSince   = std::chrono::steady_clock::now();
         return false;
     }
 
     m_initialized = true;
     m_needsReinit = false;
+    m_lostSince   = {};
     m_frameCount  = 0;
     m_errorCount  = 0;
     m_firstFrame  = true;
@@ -409,6 +415,17 @@ void DXGICapture::ReleaseDuplication()
     m_duplication.Reset();
     m_initialized = false;
     m_needsReinit = true;
+
+    if (m_lostSince == std::chrono::steady_clock::time_point{})
+        m_lostSince = std::chrono::steady_clock::now();
+}
+
+std::chrono::steady_clock::duration DXGICapture::LostFor(
+    std::chrono::steady_clock::time_point now) const
+{
+    return (m_lostSince == std::chrono::steady_clock::time_point{})
+         ? std::chrono::steady_clock::duration::zero()
+         : now - m_lostSince;
 }
 
 bool DXGICapture::Suspend()
@@ -422,6 +439,7 @@ bool DXGICapture::Suspend()
     // quietly reopened by the recovery path behind the caller's back.
     m_needsReinit = false;
     m_suspended   = true;
+    m_lostSince   = {};
 
     LOG_DEBUG("DXGICapture suspended (monitor not magnified)");
     return true;
@@ -438,6 +456,7 @@ bool DXGICapture::Resume()
     // throttled retry picks it up.
     m_needsReinit = true;
     m_lastReinitAttempt = {};
+    m_lostSince = std::chrono::steady_clock::now();
 
     Reinitialize();
     return true;
@@ -452,10 +471,11 @@ bool DXGICapture::Reinitialize()
         return false;
     }
 
-    // Throttle: while locked this fails every time.
-    const auto now = std::chrono::steady_clock::now();
+    const auto now      = std::chrono::steady_clock::now();
+    const auto interval = (LostFor(now) < kStaleAfter) ? kReinitIntervalFresh
+                                                       : kReinitIntervalStale;
     if (m_lastReinitAttempt.time_since_epoch().count() != 0
-        && now - m_lastReinitAttempt < kReinitInterval)
+        && now - m_lastReinitAttempt < interval)
     {
         return false;
     }
@@ -481,13 +501,14 @@ bool DXGICapture::Reinitialize()
     if (FAILED(hr))
     {
         // Quiet by design: expected on every attempt while the machine is
-        // locked, and this runs twice a second.
+        // locked, and this runs several times a second.
         LOG_DEBUG("Reinitialize not ready yet: 0x{:08X}", static_cast<unsigned long>(hr));
         return false;
     }
 
     m_initialized = true;
     m_needsReinit = false;
+    m_lostSince   = {};
     m_errorCount  = 0;
     m_firstFrame  = true;
     m_dirtyKnown  = false;

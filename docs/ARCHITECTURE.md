@@ -371,14 +371,50 @@ one copy and one draw are not queued behind a game's frames, and while any
 monitor is magnified the process opts out of EcoQoS, which Windows 11 applies
 to background processes and which on a hybrid CPU means efficiency cores.
 
+## When something stops
+
+The overlay is fullscreen, topmost and opaque, and the real pointer is hidden
+under it, so anything that stops the drawing leaves the user behind a still
+picture with no pointer. Each way that can happen has its own answer.
+
+**The capture is lost but the renderer is fine.** By far the common one: a
+desktop switch, a mode change, a game taking the output. Recovery took 0.5 to
+2.5 seconds in a week of real logs, and `RenderMonitor` used to return early for
+all of it. It now keeps drawing from the last-frame store, so the pointer and the
+panning stay live over a picture that is briefly out of date. After
+`DXGICapture::kStaleAfter` (3 s) that picture is worse than none: the overlay
+comes down, the pointer goes native, and both return with the first new frame.
+
+**The GPU device is removed.** `Update` asks `IsDeviceLost` every tick, which is
+a call into the runtime and not the driver. `RecoverDevice` uncovers the desktop,
+recreates the renderer and the sprite caches, and reuses `OnDisplayChange` for
+the per-monitor half. It retries once a second until it works.
+
+**The render thread itself is stuck.** `HangWatchdog` is a thread that sleeps and
+wakes four times a second to look at a timestamp the render loop stores each
+tick. Two seconds without one while an overlay is up and it takes the view down
+from outside. `ShowWindow` is no use for that, since it waits for the owning
+thread; `SetLayeredWindowAttributes` does not, and an opacity of zero gets the
+window off screen within a frame. If the thread comes back, `Update` undoes it.
+None of this helps when DWM or the GPU as a whole has stopped, because then
+nothing reaches the screen from anyone.
+
+**The render thread is busy elsewhere.** Two known cases, both fixed at the
+source. `TrackPopupMenu` runs its own message loop until the tray menu closes, so
+a timer drives `Update` from inside it. And `schtasks` was launched and waited
+for on every settings change, each tick of a slider included; now only when that
+setting moves. Any other gap over half a second logs `The render loop stood
+still`, which is the line to look for when someone reports a freeze.
+
 ## Lock and unlock recovery
 
 Locking the workstation switches to the secure desktop, where Desktop
 Duplication is unavailable and low-level hooks are detached.
 
 **Capture recovers automatically.** A recoverable `DXGI_ERROR_ACCESS_LOST`
-drops only the duplication session rather than the whole device, and retries
-are throttled to twice a second so a locked machine does not spam the log.
+drops only the duplication session rather than the whole device. Retries run
+every 100 ms while the loss is fresh and twice a second after that, so a locked
+machine is not kept busy.
 
 **Hooks do not come back on their own** — Windows detaches low-level hooks on
 the secure desktop and never restores them, so `Win+Plus` and

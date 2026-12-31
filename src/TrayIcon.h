@@ -51,6 +51,11 @@ public:
     static constexpr UINT kTrayCallbackMsg = WM_APP_TRAY;
     static constexpr UINT kTrayIconId      = 1;
 
+    // Ticks on the owner window while the menu is open. TrackPopupMenu runs a
+    // message loop of its own and does not return until the menu closes, so the
+    // application's loop, and with it every magnified view, stands still.
+    static constexpr UINT_PTR kMenuTickTimer = 1;
+
     static constexpr UINT kMenuToggle   = 1001;
     static constexpr UINT kMenuExit     = 1002;
     static constexpr UINT kMenuSettings = 1003;
