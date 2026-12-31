@@ -122,6 +122,15 @@ source rect sits, `PointerInput` keeps the real OS cursor at `round(V)`, and
 the sprite is drawn at `(V - srcOrigin) * zoom`. Clicks go to the real cursor,
 which is under the sprite, so they land on what the sprite points at.
 
+Some cursors do not have a colour. A monochrome cursor pixel with both its AND
+and XOR bits set means "invert the screen", and the default I-beam is made of
+nothing else. `DecodeCursor` returns those pixels as a separate `invert` layer
+and `RenderSprite` draws it with a blend state that computes
+`src * (1 - dst) + dst * (1 - src)`, which is XOR per channel without reading the
+target back. They used to be painted white on the theory that this read well
+everywhere, and the text cursor was invisible in every white input box. As in
+Windows itself, inversion is weakest on mid grey.
+
 Hiding the real pointer is the delicate part. `MagShowSystemCursor` is the
 safe route and is probed at startup; the `SetSystemCursor` fallback, whose
 effect outlives the process, is a dead path behind `allowUnsafeCursorHide` and

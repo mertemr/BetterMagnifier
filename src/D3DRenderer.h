@@ -165,9 +165,13 @@ public:
     // Draws a premultiplied-BGRA sprite over whatever RenderFrame just drew.
     // Coordinates are target pixels; the top-left corner, hotspot already
     // subtracted by the caller. Call between RenderFrame and Present.
+    //
+    // invert XORs the sprite's colour onto the frame instead of painting it,
+    // which is what a cursor's inverting pixels ask for: dark over light, light
+    // over dark.
     bool RenderSprite(size_t targetIndex, ID3D11ShaderResourceView* srv,
                       float x, float y, float width, float height,
-                      float opacity = 1.0f);
+                      float opacity = 1.0f, bool invert = false);
 
     void Present(size_t targetIndex, bool vSync = true);
 
@@ -212,6 +216,7 @@ private:
     // Point, not linear: a magnified pointer reads better with crisp edges.
     Microsoft::WRL::ComPtr<ID3D11SamplerState>    m_samplerPoint;
     Microsoft::WRL::ComPtr<ID3D11BlendState>      m_alphaBlend;
+    Microsoft::WRL::ComPtr<ID3D11BlendState>      m_invertBlend;
     Microsoft::WRL::ComPtr<ID3D11VertexShader>    m_spriteVS;
     Microsoft::WRL::ComPtr<ID3D11PixelShader>     m_spritePS;
     Microsoft::WRL::ComPtr<ID3D11Buffer>          m_spriteBuffer;

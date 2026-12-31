@@ -1369,11 +1369,17 @@ void App::RenderMonitor(size_t monitorIndex)
 
             // The hotspot is what the user points with, so it — not the
             // sprite's corner — is what lands on the computed position.
-            m_renderer.RenderSprite(monitorIndex, shape.srv,
-                static_cast<float>(spritePos.x) - shape.hotspotX * scale,
-                static_cast<float>(spritePos.y) - shape.hotspotY * scale,
-                static_cast<float>(shape.width)  * scale,
-                static_cast<float>(shape.height) * scale);
+            const float x = static_cast<float>(spritePos.x) - shape.hotspotX * scale;
+            const float y = static_cast<float>(spritePos.y) - shape.hotspotY * scale;
+            const float w = static_cast<float>(shape.width)  * scale;
+            const float h = static_cast<float>(shape.height) * scale;
+
+            m_renderer.RenderSprite(monitorIndex, shape.srv, x, y, w, h);
+
+            // The pixels that invert what is under them. For the I-beam that is
+            // all of them, and it is what keeps it visible on a white page.
+            if (shape.invertSrv)
+                m_renderer.RenderSprite(monitorIndex, shape.invertSrv, x, y, w, h, 1.0f, true);
         }
 
         // ── The readout goes last, so it is on top of everything ──

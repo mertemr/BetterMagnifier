@@ -181,6 +181,7 @@ int WINAPI wWinMain(
     BetterMagnifier::ViewportControllerSelfCheck();
     BetterMagnifier::PointerInputSelfCheck();
     BetterMagnifier::D3DRendererSelfCheck();
+    BetterMagnifier::CursorRendererSelfCheck();
     BetterMagnifier::FramePacerSelfCheck();
     BetterMagnifier::UpdateCheckerSelfCheck();
 
@@ -225,6 +226,12 @@ int WINAPI wWinMain(
                 ++failures;
                 continue;
             }
+
+            // Inverting pixels have no colour of their own; painted white they
+            // can at least be looked at. Otherwise the I-beam dumps blank.
+            for (size_t i = 0; i < bmp.invert.size(); ++i)
+                if (bmp.invert[i] != 0u)
+                    bmp.pixels[i] = 0xFFFFFFFFu;
 
             wchar_t path[MAX_PATH]{};
             swprintf_s(path, L"%ls\\bm-cursor-%ls.bmp", dir, s.name);

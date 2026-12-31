@@ -106,7 +106,8 @@ bool DecodeCursor(HCURSOR cursor, CursorBitmap& out)
         }
 
         // Opaque colour bitmap: the AND mask carries transparency. A set mask
-        // bit means "keep the screen", i.e. transparent here.
+        // bit means "keep the screen", and the colour underneath it is XORed
+        // onto what was kept: black leaves it alone, anything else inverts.
         std::vector<uint32_t> mask;
         if (!ReadBitmapBits(info.hbmMask, out.width, out.height, mask))
             return false;
@@ -114,8 +115,19 @@ bool DecodeCursor(HCURSOR cursor, CursorBitmap& out)
         out.pixels.assign(color.size(), 0u);
         for (size_t i = 0; i < color.size(); ++i)
         {
-            const bool transparent = (mask[i] & 0x00FFFFFFu) != 0u;
-            out.pixels[i] = transparent ? 0u : (color[i] | 0xFF000000u);
+            const bool     keepScreen = (mask[i] & 0x00FFFFFFu) != 0u;
+            const uint32_t rgb        = color[i] & 0x00FFFFFFu;
+
+            if (!keepScreen)
+            {
+                out.pixels[i] = rgb | 0xFF000000u;
+            }
+            else if (rgb != 0u)
+            {
+                if (out.invert.empty())
+                    out.invert.assign(color.size(), 0u);
+                out.invert[i] = rgb;
+            }
         }
         return true;
     }
@@ -143,15 +155,20 @@ bool DecodeCursor(HCURSOR cursor, CursorBitmap& out)
 
         // AND=0 XOR=0 -> black    AND=0 XOR=1 -> white
         // AND=1 XOR=0 -> transparent
-        // AND=1 XOR=1 -> invert the screen. We draw into our own render target
-        //                and cannot read the screen back, so this approximates
-        //                with white. It affects only the I-beam's outline,
-        //                which reads correctly against dark and light text
-        //                backgrounds either way.
-        if      (andBit && !xorBit) out.pixels[i] = 0x00000000u;
-        else if (andBit &&  xorBit) out.pixels[i] = 0xFFFFFFFFu;
-        else if (xorBit)            out.pixels[i] = 0xFFFFFFFFu;
-        else                        out.pixels[i] = 0xFF000000u;
+        // AND=1 XOR=1 -> invert the screen. This is the whole I-beam, not its
+        //                outline: drawn as white, which it once was, the text
+        //                cursor vanished on every white page and input box. The
+        //                blend stage does the inversion, see RenderSprite.
+        if (andBit && xorBit)
+        {
+            if (out.invert.empty())
+                out.invert.assign(plane, 0u);
+            out.invert[i] = 0x00FFFFFFu;
+        }
+        else if (!andBit)
+        {
+            out.pixels[i] = xorBit ? 0xFFFFFFFFu : 0xFF000000u;
+        }
     }
     return true;
 }
@@ -161,6 +178,28 @@ void CursorCache::Clear()
     m_entries.clear();
 }
 
+bool CursorCache::Upload(const std::vector<uint32_t>& pixels, int width, int height,
+                         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& out)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width            = static_cast<UINT>(width);
+    desc.Height           = static_cast<UINT>(height);
+    desc.MipLevels        = 1;
+    desc.ArraySize        = 1;
+    desc.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage            = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem     = pixels.data();
+    init.SysMemPitch = static_cast<UINT>(width) * 4u;
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+    return SUCCEEDED(m_device->CreateTexture2D(&desc, &init, &tex))
+        && SUCCEEDED(m_device->CreateShaderResourceView(tex.Get(), nullptr, &out));
+}
+
 bool CursorCache::Acquire(HCURSOR cursor, Shape& out)
 {
     if (!m_device || !cursor)
@@ -168,7 +207,8 @@ bool CursorCache::Acquire(HCURSOR cursor, Shape& out)
 
     if (auto it = m_entries.find(cursor); it != m_entries.end())
     {
-        out.srv      = it->second.srv.Get();
+        out.srv       = it->second.srv.Get();
+        out.invertSrv = it->second.invertSrv.Get();
         out.width    = it->second.width;
         out.height   = it->second.height;
         out.hotspotX = it->second.hotspotX;
@@ -180,26 +220,11 @@ bool CursorCache::Acquire(HCURSOR cursor, Shape& out)
     if (!DecodeCursor(cursor, bmp) || bmp.pixels.empty())
         return false;
 
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width            = static_cast<UINT>(bmp.width);
-    desc.Height           = static_cast<UINT>(bmp.height);
-    desc.MipLevels        = 1;
-    desc.ArraySize        = 1;
-    desc.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.Usage            = D3D11_USAGE_IMMUTABLE;
-    desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
-
-    D3D11_SUBRESOURCE_DATA init{};
-    init.pSysMem     = bmp.pixels.data();
-    init.SysMemPitch = static_cast<UINT>(bmp.width) * 4u;
-
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
-    if (FAILED(m_device->CreateTexture2D(&desc, &init, &tex)))
+    Entry entry;
+    if (!Upload(bmp.pixels, bmp.width, bmp.height, entry.srv))
         return false;
 
-    Entry entry;
-    if (FAILED(m_device->CreateShaderResourceView(tex.Get(), nullptr, &entry.srv)))
+    if (!bmp.invert.empty() && !Upload(bmp.invert, bmp.width, bmp.height, entry.invertSrv))
         return false;
 
     entry.width    = bmp.width;
@@ -212,7 +237,8 @@ bool CursorCache::Acquire(HCURSOR cursor, Shape& out)
 
     const Entry& stored = (m_entries[cursor] = std::move(entry));
 
-    out.srv      = stored.srv.Get();
+    out.srv       = stored.srv.Get();
+    out.invertSrv = stored.invertSrv.Get();
     out.width    = stored.width;
     out.height   = stored.height;
     out.hotspotX = stored.hotspotX;
@@ -268,5 +294,37 @@ bool WriteCursorBitmapFile(const CursorBitmap& bmp, const wchar_t* path)
     fclose(f);
     return true;
 }
+
+#ifdef _DEBUG
+void CursorRendererSelfCheck()
+{
+    // One pixel of each AND/XOR combination, left to right: black, white,
+    // transparent, invert. CreateCursor wants word-aligned rows of one bit per
+    // pixel, and 32x32 because the size is not negotiable on every system.
+    BYTE andBits[32 * 4]{};
+    BYTE xorBits[32 * 4]{};
+    andBits[0] = 0x30;   // 0011....
+    xorBits[0] = 0x50;   // 0101....
+
+    HCURSOR cursor = CreateCursor(GetModuleHandleW(nullptr), 0, 0, 32, 32, andBits, xorBits);
+    BM_SELFCHECK(cursor != nullptr);
+
+    CursorBitmap bmp;
+    BM_SELFCHECK(DecodeCursor(cursor, bmp));
+    DestroyCursor(cursor);
+
+    BM_SELFCHECK(bmp.pixels[0] == 0xFF000000u);
+    BM_SELFCHECK(bmp.pixels[1] == 0xFFFFFFFFu);
+    BM_SELFCHECK(bmp.pixels[2] == 0u);
+
+    // The one that matters: not painted at all, and marked for inversion.
+    BM_SELFCHECK(bmp.pixels[3] == 0u);
+    BM_SELFCHECK(bmp.invert.size() == bmp.pixels.size());
+    BM_SELFCHECK(bmp.invert[3] == 0x00FFFFFFu);
+    BM_SELFCHECK(bmp.invert[0] == 0u && bmp.invert[1] == 0u && bmp.invert[2] == 0u);
+
+    LOG_INFO("CursorRendererSelfCheck passed");
+}
+#endif
 
 } // namespace BetterMagnifier
