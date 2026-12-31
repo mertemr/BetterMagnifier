@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.2](https://github.com/mertemr/BetterMagnifier/compare/v0.4.1...v0.4.2) (2026-12-31)
+
+
+### Bug fixes
+
+* **cursor:** invert the pixels that ask for it ([c2f6f85](https://github.com/mertemr/BetterMagnifier/commit/c2f6f85193b0cb623e23a14c7ccbaf90d17ab297))
+* **input:** move the cursor with injected input ([f327994](https://github.com/mertemr/BetterMagnifier/commit/f327994d7ed590d18e7f522ea31a691be7ea63fe))
+* **log:** cap the log folder and quiet releases ([72b412e](https://github.com/mertemr/BetterMagnifier/commit/72b412e60f0b95988175ec22baeff94103361cc3))
+* **pointer:** keep the pointer in sight when frozen ([8388415](https://github.com/mertemr/BetterMagnifier/commit/8388415e0994d68c45f35a5449d4f74ebbcf8a14))
+* **render:** keep drawing when capture stops ([d590230](https://github.com/mertemr/BetterMagnifier/commit/d590230fb7d4bed2b34b76a9ebbe95e42c89d4ae))
+* selection, cursor, freeze and hang fixes while zoomed ([4a0591b](https://github.com/mertemr/BetterMagnifier/commit/4a0591b9df49ae7f8048a8b5272b40ea388590cf))
+* **tray:** magnify our own context menu ([af0d61b](https://github.com/mertemr/BetterMagnifier/commit/af0d61b7a4323e6a6532268a2ba9f49262927cde))
+
+
+### Build
+
+* add an opt-in UIAccess variant ([bcc08a4](https://github.com/mertemr/BetterMagnifier/commit/bcc08a4e88971f5b64d1e8c69d65075a0818837b))
+* **deps:** bump actions/upload-artifact ([39c901b](https://github.com/mertemr/BetterMagnifier/commit/39c901bb9728ab6a6d9fc106818130228def013c))
+* **deps:** bump actions/upload-artifact from 7.0.1 to 7.0.2 in /.github/workflows in the github-actions group ([94a5b97](https://github.com/mertemr/BetterMagnifier/commit/94a5b9701c544e110545fa4def337cc11ebcc062))
+
 ## [0.4.1](https://github.com/mertemr/BetterMagnifier/compare/v0.4.0...v0.4.1) (2026-09-30)
 
 
